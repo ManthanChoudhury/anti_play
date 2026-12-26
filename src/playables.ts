@@ -1,4 +1,4 @@
-import { DEFAULT_SAVE_DATA, DEFAULT_STATS } from './types';
+import { DEFAULT_NAMES, DEFAULT_SAVE_DATA, DEFAULT_STATS, MAX_NAME_LENGTH } from './types';
 import type { SaveData } from './types';
 
 interface YTGameSDK {
@@ -75,7 +75,10 @@ export function isPlatformAudioEnabled(): boolean {
 
 export function subscribeAudioEnabledChange(cb: (enabled: boolean) => void): void {
   try {
-    getSDK()?.system?.onAudioEnabledChange?.(cb);
+    const sdk = getSDK();
+    if (sdk?.IN_PLAYABLES_ENV && typeof sdk.system?.onAudioEnabledChange === 'function') {
+      sdk.system.onAudioEnabledChange(cb);
+    }
   } catch {
     // Ignore outside Playables
   }
@@ -97,20 +100,36 @@ export function subscribeResume(cb: () => void): void {
   }
 }
 
+function cleanName(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  return value.replace(/\s+/g, ' ').trim().slice(0, MAX_NAME_LENGTH);
+}
+
 function sanitizeSaveData(raw: unknown): SaveData {
   if (!raw || typeof raw !== 'object') {
-    return { ...DEFAULT_SAVE_DATA, stats: { ...DEFAULT_STATS } };
+    return {
+      ...DEFAULT_SAVE_DATA,
+      names: { ...DEFAULT_NAMES },
+      stats: { ...DEFAULT_STATS },
+    };
   }
   const obj = raw as Partial<SaveData>;
+  const rawNames = (obj.names ?? {}) as Partial<SaveData['names']>;
   const rawStats = (obj.stats ?? {}) as Partial<SaveData['stats']>;
   const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0);
 
   return {
-    version: 1,
+    version: 2,
     mode: obj.mode === 'pvp' ? 'pvp' : 'cpu',
     difficulty: obj.difficulty === 'easy' || obj.difficulty === 'hard' ? obj.difficulty : 'medium',
     humanMark: obj.humanMark === 'O' ? 'O' : 'X',
     soundEnabled: typeof obj.soundEnabled === 'boolean' ? obj.soundEnabled : true,
+    names: {
+      humanName: cleanName(rawNames.humanName),
+      cpuName: cleanName(rawNames.cpuName),
+      p1Name: cleanName(rawNames.p1Name),
+      p2Name: cleanName(rawNames.p2Name),
+    },
     stats: {
       cpuEasyWins: num(rawStats.cpuEasyWins),
       cpuMediumWins: num(rawStats.cpuMediumWins),

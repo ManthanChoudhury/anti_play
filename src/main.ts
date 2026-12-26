@@ -14,6 +14,7 @@ import {
   isLegalMove,
   otherPlayer,
 } from './game';
+import { renderMascotSvg } from './mascots';
 import {
   isPlatformAudioEnabled,
   loadGameData,
@@ -28,7 +29,7 @@ import {
   subscribeResume,
 } from './playables';
 import type { Board, Difficulty, GameMove, MatchStatus, Player, SaveData, WinResult } from './types';
-import { DEFAULT_SAVE_DATA, DEFAULT_STATS } from './types';
+import { DEFAULT_NAMES, DEFAULT_SAVE_DATA, DEFAULT_STATS, MAX_NAME_LENGTH } from './types';
 
 // ==================== INLINE SVG ICONS & MARKS ====================
 
@@ -126,7 +127,7 @@ interface AppState {
 const sound = new SoundEngine();
 
 const state: AppState = {
-  save: { ...DEFAULT_SAVE_DATA, stats: { ...DEFAULT_STATS } },
+  save: { ...DEFAULT_SAVE_DATA, names: { ...DEFAULT_NAMES }, stats: { ...DEFAULT_STATS } },
   screen: 'menu',
   board: createEmptyBoard(),
   turn: 'X',
@@ -152,6 +153,7 @@ let aiRemainingMs = 0;
 let aiScheduledAt = 0;
 let invalidTimerId: number | null = null;
 let gamesCompletedSinceAd = 0;
+let saveDebounceId: number | null = null;
 
 const appEl = document.getElementById('app')!;
 const confettiCanvas = document.createElement('canvas');
@@ -160,6 +162,15 @@ document.body.appendChild(confettiCanvas);
 const confetti = new ConfettiBurst(confettiCanvas);
 
 // ==================== HELPERS ====================
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
 
 function markSvg(player: Player): string {
   return player === 'X' ? SVG_X : SVG_O;
@@ -171,11 +182,21 @@ function isHumanTurn(): boolean {
   return state.turn === state.save.humanMark;
 }
 
-function playerLabel(player: Player): string {
-  if (state.save.mode === 'cpu') {
-    return player === state.save.humanMark ? 'You' : 'Computer';
+function rawPlayerName(player: Player): string {
+  const { names, mode, humanMark } = state.save;
+  if (mode === 'cpu') {
+    if (player === humanMark) {
+      return names.humanName.trim() || 'You';
+    }
+    return names.cpuName.trim() || 'Computer';
   }
-  return player === 'X' ? 'Player 1' : 'Player 2';
+  return player === 'X'
+    ? names.p1Name.trim() || 'Player 1'
+    : names.p2Name.trim() || 'Player 2';
+}
+
+function playerLabel(player: Player): string {
+  return escapeHtml(rawPlayerName(player));
 }
 
 function cancelAITimer(): void {
@@ -244,6 +265,35 @@ function persistSave(): void {
   void saveGameData(state.save);
 }
 
+function persistSaveDebounced(): void {
+  if (saveDebounceId !== null) window.clearTimeout(saveDebounceId);
+  saveDebounceId = window.setTimeout(() => {
+    saveDebounceId = null;
+    persistSave();
+  }, 220);
+}
+
+// ==================== 3D TABLETOP MOUSE TILT ====================
+
+function updateBoardTilt(clientX: number, clientY: number): void {
+  const plane = document.querySelector<HTMLElement>('.board-3d-plane');
+  if (!plane || state.screen !== 'playing' || dragState?.active) return;
+
+  const nx = (clientX / Math.max(1, window.innerWidth) - 0.5) * 2; // -1..1
+  const ny = (clientY / Math.max(1, window.innerHeight) - 0.5) * 2; // -1..1
+  const tiltY = Math.max(-5.5, Math.min(5.5, nx * 5.2));
+  const tiltX = Math.max(6.5, Math.min(15.5, 11 - ny * 4.2));
+  plane.style.setProperty('--tilt-x', `${tiltX.toFixed(2)}deg`);
+  plane.style.setProperty('--tilt-y', `${tiltY.toFixed(2)}deg`);
+}
+
+function resetBoardTilt(): void {
+  const plane = document.querySelector<HTMLElement>('.board-3d-plane');
+  if (!plane) return;
+  plane.style.setProperty('--tilt-x', '11deg');
+  plane.style.setProperty('--tilt-y', '0deg');
+}
+
 // ==================== MATCH FLOW ====================
 
 function resetMatchState(resetSessionScores = false): void {
@@ -272,6 +322,7 @@ function resetMatchState(resetSessionScores = false): void {
 function startNewGame(resetSessionScores = true): void {
   sound.unlock();
   sound.playClick();
+  persistSave();
   resetMatchState(resetSessionScores);
   render();
   if (state.save.mode === 'cpu' && state.turn !== state.save.humanMark) {
@@ -377,11 +428,11 @@ function runMoveGlide(toIndex: number, fromRect: DOMRect | null): void {
 
   pieceEl.animate(
     [
-      { transform: `translate(${dx}px, ${dy}px) scale(1.08)` },
-      { transform: 'translate(0, 0) scale(1)' },
+      { transform: `translate(${dx}px, ${dy}px) translateZ(26px) scale(1.1)` },
+      { transform: 'translate(0, -3px) translateZ(10px) scale(1)' },
     ],
     {
-      duration: 280,
+      duration: 290,
       easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
     },
   );
@@ -448,6 +499,12 @@ function triggerWinCelebration(result: WinResult): void {
   const y = rect ? rect.top + rect.height / 2 : window.innerHeight / 2;
   const color = result.winner === 'X' ? '#d95a38' : '#1c7f77';
   confetti.burst(x, y, color);
+  // Second lively burst slightly delayed for extra dance energy
+  window.setTimeout(() => {
+    if (state.screen === 'win' && !state.paused) {
+      confetti.burst(x, y - 30, '#e6a82b');
+    }
+  }, 280);
 }
 
 function pulseInvalid(cellIndex: number): void {
@@ -502,13 +559,11 @@ function handleCellClick(index: number): void {
     if (state.selectedIndex !== null) {
       commitMove({ player: state.turn, from: state.selectedIndex, to: index });
     } else {
-      // Gentle cue telling user to pick one of their 3 pieces first
       pulseInvalid(index);
     }
     return;
   }
 
-  // Clicked opponent's piece
   pulseInvalid(index);
 }
 
@@ -521,7 +576,7 @@ function handleCellPointerDown(e: PointerEvent, index: number): void {
 
   sound.unlock();
   const cellEl = e.currentTarget as HTMLElement;
-  const rect = cellEl.getBoundingClientRect();
+  const width = cellEl.offsetWidth * 0.8;
 
   dragState = {
     pointerId: e.pointerId,
@@ -532,11 +587,15 @@ function handleCellPointerDown(e: PointerEvent, index: number): void {
     active: false,
     hoveredCell: null,
     ghostEl: null,
-    cellWidth: rect.width * 0.78,
+    cellWidth: width,
   };
 }
 
 function handleGlobalPointerMove(e: PointerEvent): void {
+  if (e.pointerType === 'mouse') {
+    updateBoardTilt(e.clientX, e.clientY);
+  }
+
   if (!dragState || e.pointerId !== dragState.pointerId) return;
 
   const dist = Math.hypot(e.clientX - dragState.startX, e.clientY - dragState.startY);
@@ -629,14 +688,8 @@ function handleGlobalKeyDown(e: KeyboardEvent): void {
 function getStatusBanner(): { text: string; className: string; dots?: boolean } {
   if (state.screen === 'win' && state.winResult) {
     const winner = state.winResult.winner;
-    if (state.save.mode === 'cpu') {
-      return {
-        text: winner === state.save.humanMark ? 'You win!' : 'Computer wins',
-        className: 'status-banner is-win',
-      };
-    }
     return {
-      text: `${playerLabel(winner)} (${winner}) wins!`,
+      text: `${playerLabel(winner)} wins!`,
       className: 'status-banner is-win',
     };
   }
@@ -648,17 +701,16 @@ function getStatusBanner(): { text: string; className: string; dots?: boolean } 
     };
   }
 
+  const label = playerLabel(state.turn);
   if (state.aiThinking) {
     return {
-      text: 'Computer thinking',
+      text: `${label} thinking`,
       className: 'status-banner is-thinking',
       dots: true,
     };
   }
 
   const phase = getPhase(state.board, state.turn);
-  const label = state.save.mode === 'cpu' ? 'Your turn' : `${playerLabel(state.turn)}`;
-
   if (phase === 'place') {
     const left = getRemainingPieces(state.board, state.turn);
     return {
@@ -670,7 +722,7 @@ function getStatusBanner(): { text: string; className: string; dots?: boolean } 
   const shiftClass = state.turn === 'X' ? 'status-banner is-shift-x' : 'status-banner is-shift-o';
   if (state.selectedIndex !== null) {
     return {
-      text: `Tap an empty square to move ${state.turn}`,
+      text: `${label} · Tap an empty square for ${state.turn}`,
       className: shiftClass,
     };
   }
@@ -719,36 +771,37 @@ function renderWinLineSvg(): string {
   return `<svg class="win-line-svg" aria-hidden="true"><line id="win-line-el" class="win-line-path ${cls}" x1="0" y1="0" x2="0" y2="0" /></svg>`;
 }
 
+/**
+ * Computes strike-line coordinates from untransformed layout offsets inside `.board-tray`
+ * so the line stays mathematically locked to the exact cell centers under any 3D tilt angle.
+ */
 function alignWinLineSvg(): void {
   if (state.screen !== 'win' || !state.winResult) return;
   const svg = document.querySelector<SVGSVGElement>('.win-line-svg');
   const lineEl = document.getElementById('win-line-el');
-  const wrap = document.querySelector<HTMLElement>('.board-wrap');
+  const tray = document.querySelector<HTMLElement>('.board-tray');
   const startCell = document.querySelector<HTMLElement>(`.cell[data-index="${state.winResult.line[0]}"]`);
   const endCell = document.querySelector<HTMLElement>(`.cell[data-index="${state.winResult.line[2]}"]`);
-  if (!svg || !lineEl || !wrap || !startCell || !endCell) return;
+  if (!svg || !lineEl || !tray || !startCell || !endCell) return;
 
-  const wrapRect = wrap.getBoundingClientRect();
-  const sRect = startCell.getBoundingClientRect();
-  const eRect = endCell.getBoundingClientRect();
+  const w = tray.offsetWidth || 1;
+  const h = tray.offsetHeight || 1;
+  const x1 = startCell.offsetLeft + startCell.offsetWidth / 2;
+  const y1 = startCell.offsetTop + startCell.offsetHeight / 2;
+  const x2 = endCell.offsetLeft + endCell.offsetWidth / 2;
+  const y2 = endCell.offsetTop + endCell.offsetHeight / 2;
 
-  const x1 = sRect.left + sRect.width / 2 - wrapRect.left;
-  const y1 = sRect.top + sRect.height / 2 - wrapRect.top;
-  const x2 = eRect.left + eRect.width / 2 - wrapRect.left;
-  const y2 = eRect.top + eRect.height / 2 - wrapRect.top;
-
-  // Slightly extend past the outer piece centers for crisp visual balance
   const dx = x2 - x1;
   const dy = y2 - y1;
   const len = Math.hypot(dx, dy) || 1;
-  const pad = Math.min(sRect.width, sRect.height) * 0.12;
+  const pad = Math.min(startCell.offsetWidth, startCell.offsetHeight) * 0.14;
   const ex1 = x1 - (dx / len) * pad;
   const ey1 = y1 - (dy / len) * pad;
   const ex2 = x2 + (dx / len) * pad;
   const ey2 = y2 + (dy / len) * pad;
   const totalLen = Math.ceil(len + pad * 2);
 
-  svg.setAttribute('viewBox', `0 0 ${wrapRect.width} ${wrapRect.height}`);
+  svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
   lineEl.setAttribute('x1', ex1.toFixed(1));
   lineEl.setAttribute('y1', ey1.toFixed(1));
   lineEl.setAttribute('x2', ex2.toFixed(1));
@@ -757,11 +810,132 @@ function alignWinLineSvg(): void {
   lineEl.style.strokeDashoffset = `${totalLen}`;
 }
 
+function renderResultStage(): string {
+  if (state.screen === 'win' && state.winResult) {
+    const winner = state.winResult.winner;
+    const loser = otherPlayer(winner);
+    return `
+      <div class="result-stage">
+        <div class="mascots-strip" aria-label="Match reactions">
+          <div class="mascot-card is-dance">
+            ${renderMascotSvg(winner, 'dance')}
+            <div class="mascot-meta">
+              <span class="mascot-name">${playerLabel(winner)}</span>
+              <span class="mascot-tag">Dancing!</span>
+            </div>
+          </div>
+          <div class="mascot-card is-cry">
+            ${renderMascotSvg(loser, 'cry')}
+            <div class="mascot-meta">
+              <span class="mascot-name">${playerLabel(loser)}</span>
+              <span class="mascot-tag">Crying...</span>
+            </div>
+          </div>
+        </div>
+        <div class="result-actions">
+          <button id="btn-menu-end" class="btn" type="button">Menu</button>
+          <button id="btn-rematch" class="btn is-primary" type="button">${ICON_RESTART} Play Again</button>
+        </div>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="result-stage">
+      <div class="mascots-strip" aria-label="Draw reaction">
+        <div class="mascot-card">
+          ${renderMascotSvg('X', 'shrug')}
+          <div class="mascot-meta">
+            <span class="mascot-name">${playerLabel('X')}</span>
+            <span class="mascot-tag">Tie game</span>
+          </div>
+        </div>
+        <div class="mascot-card">
+          ${renderMascotSvg('O', 'shrug')}
+          <div class="mascot-meta">
+            <span class="mascot-name">${playerLabel('O')}</span>
+            <span class="mascot-tag">Tie game</span>
+          </div>
+        </div>
+      </div>
+      <div class="result-actions">
+        <button id="btn-menu-end" class="btn" type="button">Menu</button>
+        <button id="btn-rematch" class="btn is-primary" type="button">${ICON_RESTART} Play Again</button>
+      </div>
+    </div>
+  `;
+}
+
 function renderMenu(): string {
-  const { mode, difficulty, humanMark, stats } = state.save;
+  const { mode, difficulty, humanMark, names, stats } = state.save;
   const cpuTotalWins = stats.cpuEasyWins + stats.cpuMediumWins + stats.cpuHardWins;
   const hasStats =
     cpuTotalWins + stats.cpuLosses + stats.cpuDraws + stats.pvpXWins + stats.pvpOWins > 0;
+
+  const namesHtml =
+    mode === 'cpu'
+      ? `
+        <div>
+          <div class="section-label">Player Names</div>
+          <div class="names-grid">
+            <div class="name-field">
+              <span class="name-badge is-${humanMark.toLowerCase()}">${markSvg(humanMark)}</span>
+              <input
+                id="input-human-name"
+                class="name-input is-${humanMark.toLowerCase()}"
+                type="text"
+                maxlength="${MAX_NAME_LENGTH}"
+                placeholder="Your name"
+                aria-label="Your name"
+                value="${escapeHtml(names.humanName)}"
+              />
+            </div>
+            <div class="name-field">
+              <span class="name-badge is-${otherPlayer(humanMark).toLowerCase()}">${markSvg(otherPlayer(humanMark))}</span>
+              <input
+                id="input-cpu-name"
+                class="name-input is-${otherPlayer(humanMark).toLowerCase()}"
+                type="text"
+                maxlength="${MAX_NAME_LENGTH}"
+                placeholder="Computer"
+                aria-label="Computer opponent name"
+                value="${escapeHtml(names.cpuName)}"
+              />
+            </div>
+          </div>
+        </div>
+      `
+      : `
+        <div>
+          <div class="section-label">Player Names</div>
+          <div class="names-grid">
+            <div class="name-field">
+              <span class="name-badge is-x">${SVG_X}</span>
+              <input
+                id="input-p1-name"
+                class="name-input is-x"
+                type="text"
+                maxlength="${MAX_NAME_LENGTH}"
+                placeholder="Player 1"
+                aria-label="Player 1 name"
+                value="${escapeHtml(names.p1Name)}"
+              />
+            </div>
+            <div class="name-field">
+              <span class="name-badge is-o">${SVG_O}</span>
+              <input
+                id="input-p2-name"
+                class="name-input is-o"
+                type="text"
+                maxlength="${MAX_NAME_LENGTH}"
+                placeholder="Player 2"
+                aria-label="Player 2 name"
+                value="${escapeHtml(names.p2Name)}"
+              />
+            </div>
+          </div>
+        </div>
+      `;
 
   return `
     <div class="menu-screen">
@@ -775,19 +949,21 @@ function renderMenu(): string {
       </div>
 
       <div class="hero">
-        <div class="hero-emblem" aria-hidden="true">
-          <div class="emblem-cell" style="color:var(--x-color)">${SVG_X}</div>
-          <div class="emblem-cell"></div>
-          <div class="emblem-cell" style="color:var(--o-color)">${SVG_O}</div>
-          <div class="emblem-cell"></div>
-          <div class="emblem-cell emblem-shift" style="color:var(--x-color)">${SVG_X}</div>
-          <div class="emblem-cell"></div>
-          <div class="emblem-cell emblem-shift-alt" style="color:var(--o-color)">${SVG_O}</div>
-          <div class="emblem-cell"></div>
-          <div class="emblem-cell" style="color:var(--x-color)">${SVG_X}</div>
+        <div class="hero-emblem-stage" aria-hidden="true">
+          <div class="hero-emblem">
+            <div class="emblem-cell"><span class="emblem-tile is-x">${SVG_X}</span></div>
+            <div class="emblem-cell"></div>
+            <div class="emblem-cell"><span class="emblem-tile is-o">${SVG_O}</span></div>
+            <div class="emblem-cell"></div>
+            <div class="emblem-cell"><span class="emblem-tile is-x emblem-shift">${SVG_X}</span></div>
+            <div class="emblem-cell"></div>
+            <div class="emblem-cell"><span class="emblem-tile is-o emblem-shift-alt">${SVG_O}</span></div>
+            <div class="emblem-cell"></div>
+            <div class="emblem-cell"><span class="emblem-tile is-x">${SVG_X}</span></div>
+          </div>
         </div>
         <h1 class="hero-title">Tic Tac <span class="accent-trio">Trio</span></h1>
-        <p class="hero-subtitle">3 marks each. Once all 3 are placed, shift them to win.</p>
+        <p class="hero-subtitle">3 marks each. Place them, then shift in 3D to win.</p>
       </div>
 
       <div class="menu-card">
@@ -804,6 +980,8 @@ function renderMenu(): string {
             </button>
           </div>
         </div>
+
+        ${namesHtml}
 
         ${
           mode === 'cpu'
@@ -856,6 +1034,7 @@ function renderGame(): string {
   const humanActive = isHumanTurn();
   const status = getStatusBanner();
   const winSet = new Set(state.winResult?.line ?? []);
+  const isResult = state.screen === 'win' || state.screen === 'draw';
   const modeChip =
     state.save.mode === 'cpu'
       ? `CPU · ${state.save.difficulty}`
@@ -868,6 +1047,7 @@ function renderGame(): string {
     const isSelected = state.selectedIndex === i;
     const isDraggingSource = dragState?.active && dragState.fromIndex === i;
     const isWinCell = winSet.has(i);
+    const isLoseCell = state.screen === 'win' && val !== null && !isWinCell;
 
     if (val === null) {
       classes.push('is-empty');
@@ -888,7 +1068,7 @@ function renderGame(): string {
       if (isSelected) classes.push('is-selected');
       if (isDraggingSource) classes.push('is-dragging-source');
       if (state.screen === 'win') {
-        classes.push(isWinCell ? 'is-winner' : 'is-dimmed');
+        classes.push(isWinCell ? 'is-winner' : 'is-loser');
       }
     }
 
@@ -904,6 +1084,10 @@ function renderGame(): string {
         ? `Square ${i + 1}, empty`
         : `Square ${i + 1}, ${val}${isSelected ? ', selected' : ''}`;
 
+    const tearsHtml = isLoseCell
+      ? `<span class="tile-tears" aria-hidden="true"><span class="tile-tear is-left"></span><span class="tile-tear is-right"></span></span>`
+      : '';
+
     cellsHtml += `
       <button
         type="button"
@@ -913,21 +1097,18 @@ function renderGame(): string {
       >
         ${val === null && humanActive ? `<span class="cell-ghost is-${state.turn.toLowerCase()}">${markSvg(state.turn)}</span>` : ''}
         ${val !== null ? `<span class="piece is-${val.toLowerCase()} ${isFreshPlace ? 'anim-place' : ''}">${markSvg(val)}</span>` : ''}
+        ${tearsHtml}
       </button>
     `;
   }
 
-  const bottomHtml =
-    state.screen === 'win' || state.screen === 'draw'
-      ? `
-      <div class="result-actions">
-        <button id="btn-menu-end" class="btn" type="button">Menu</button>
-        <button id="btn-rematch" class="btn is-primary" type="button">${ICON_RESTART} Play Again</button>
+  const bottomAreaHtml = isResult
+    ? renderResultStage()
+    : `
+      <div class="bottom-bar">
+        <button id="btn-restart" class="btn" type="button">${ICON_RESTART} Restart</button>
+        <span class="move-meta">Move ${state.moveCount}</span>
       </div>
-    `
-      : `
-      <button id="btn-restart" class="btn" type="button">${ICON_RESTART} Restart</button>
-      <span class="move-meta">Move ${state.moveCount}</span>
     `;
 
   return `
@@ -961,16 +1142,16 @@ function renderGame(): string {
           ${status.dots ? '<span class="thinking-dots"><span></span><span></span><span></span></span>' : ''}
         </div>
 
-        <div class="board-wrap">
-          <div class="board-tray" role="grid" aria-label="Tic Tac Trio board">
-            ${cellsHtml}
+        <div class="board-perspective">
+          <div class="board-3d-plane ${isResult ? 'is-result' : ''}">
+            <div class="board-tray" role="grid" aria-label="Tic Tac Trio 3D board">
+              ${cellsHtml}
+              ${renderWinLineSvg()}
+            </div>
           </div>
-          ${renderWinLineSvg()}
         </div>
 
-        <div class="bottom-bar">
-          ${bottomHtml}
-        </div>
+        ${bottomAreaHtml}
       </main>
     </div>
   `;
@@ -993,7 +1174,7 @@ function renderRulesModal(): string {
           </li>
           <li class="rules-item">
             <span class="rules-num">3</span>
-            <span class="rules-text"><strong>Line up 3 in a row</strong> horizontally, vertically, or diagonally. Repeating the exact same board 3 times ends in a draw.</span>
+            <span class="rules-text"><strong>Line up 3 in a row</strong> to make your buddy dance! Repeating the exact same board 3 times ends in a draw.</span>
           </li>
         </ul>
         <button id="btn-close-rules" class="btn is-primary" type="button">Got it</button>
@@ -1063,6 +1244,26 @@ function bindEvents(): void {
       render();
     });
 
+    const wireName = (id: string, key: keyof SaveData['names']) => {
+      const el = document.getElementById(id) as HTMLInputElement | null;
+      if (!el) return;
+      el.addEventListener('input', () => {
+        state.save.names[key] = el.value.slice(0, MAX_NAME_LENGTH);
+        persistSaveDebounced();
+      });
+      el.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          el.blur();
+          startNewGame(true);
+        }
+      });
+    };
+
+    wireName('input-human-name', 'humanName');
+    wireName('input-cpu-name', 'cpuName');
+    wireName('input-p1-name', 'p1Name');
+    wireName('input-p2-name', 'p2Name');
+
     document.querySelectorAll<HTMLButtonElement>('[data-diff]').forEach((btn) => {
       btn.addEventListener('click', () => {
         sound.unlock();
@@ -1123,7 +1324,6 @@ function render(): void {
     ${renderRulesModal()}
     ${renderPauseOverlay()}
   `;
-  // Consume one-shot enter animation flag after rendering
   state.pendingAnim = null;
   alignWinLineSvg();
   bindEvents();
@@ -1132,14 +1332,15 @@ function render(): void {
 // ==================== BOOTSTRAP & PLAYABLES LIFECYCLE ====================
 
 async function init(): Promise<void> {
-  // Wire global drag/keyboard/resize handlers once
+  // Unlock Web Audio eagerly on the very first user gesture anywhere on screen
+  window.addEventListener('pointerdown', () => sound.unlock(), { capture: true, passive: true });
   window.addEventListener('pointermove', handleGlobalPointerMove);
   window.addEventListener('pointerup', handleGlobalPointerUp);
   window.addEventListener('pointercancel', handleGlobalPointerUp);
+  window.addEventListener('mouseleave', resetBoardTilt);
   window.addEventListener('keydown', handleGlobalKeyDown);
   window.addEventListener('resize', alignWinLineSvg);
 
-  // Sync platform audio and pause/resume immediately before game start
   sound.setPlatformEnabled(isPlatformAudioEnabled());
   subscribeAudioEnabledChange((enabled) => {
     sound.setPlatformEnabled(enabled);
@@ -1163,7 +1364,6 @@ async function init(): Promise<void> {
     render();
   });
 
-  // Render first frame ASAP so YouTube Playables removes its loading splash promptly
   render();
   requestAnimationFrame(() => {
     notifyFirstFrameReady();

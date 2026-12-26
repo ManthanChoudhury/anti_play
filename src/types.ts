@@ -18,6 +18,13 @@ export interface WinResult {
   line: [number, number, number];
 }
 
+export interface PlayerNames {
+  humanName: string;
+  cpuName: string;
+  p1Name: string;
+  p2Name: string;
+}
+
 export interface Stats {
   cpuEasyWins: number;
   cpuMediumWins: number;
@@ -33,13 +40,23 @@ export interface Stats {
 }
 
 export interface SaveData {
-  version: 1;
+  version: 2;
   mode: GameMode;
   difficulty: Difficulty;
   humanMark: Player;
   soundEnabled: boolean;
+  names: PlayerNames;
   stats: Stats;
 }
+
+export const MAX_NAME_LENGTH = 14;
+
+export const DEFAULT_NAMES: PlayerNames = {
+  humanName: '',
+  cpuName: '',
+  p1Name: '',
+  p2Name: '',
+};
 
 export const DEFAULT_STATS: Stats = {
   cpuEasyWins: 0,
@@ -56,10 +73,11 @@ export const DEFAULT_STATS: Stats = {
 };
 
 export const DEFAULT_SAVE_DATA: SaveData = {
-  version: 1,
+  version: 2,
   mode: 'cpu',
   difficulty: 'medium',
   humanMark: 'X',
   soundEnabled: true,
+  names: { ...DEFAULT_NAMES },
   stats: { ...DEFAULT_STATS },
 };
