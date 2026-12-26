@@ -1,0 +1,1184 @@
+import './styles.css';
+
+import { chooseAIMove } from './ai';
+import { SoundEngine } from './audio';
+import { ConfettiBurst } from './confetti';
+import {
+  MAX_PIECES_PER_PLAYER,
+  applyMove,
+  checkWinner,
+  createEmptyBoard,
+  getPhase,
+  getPositionKey,
+  getRemainingPieces,
+  isLegalMove,
+  otherPlayer,
+} from './game';
+import {
+  isPlatformAudioEnabled,
+  loadGameData,
+  logErrorSafe,
+  notifyFirstFrameReady,
+  notifyGameReady,
+  requestInterstitialIfAvailable,
+  saveGameData,
+  sendPlayerScore,
+  subscribeAudioEnabledChange,
+  subscribePause,
+  subscribeResume,
+} from './playables';
+import type { Board, Difficulty, GameMove, MatchStatus, Player, SaveData, WinResult } from './types';
+import { DEFAULT_SAVE_DATA, DEFAULT_STATS } from './types';
+
+// ==================== INLINE SVG ICONS & MARKS ====================
+
+const SVG_X = `<svg viewBox="0 0 64 64" fill="none" aria-hidden="true">
+  <path d="M16 16L48 48M48 16L16 48" stroke="currentColor" stroke-width="11" stroke-linecap="round"/>
+</svg>`;
+
+const SVG_O = `<svg viewBox="0 0 64 64" fill="none" aria-hidden="true">
+  <circle cx="32" cy="32" r="19" stroke="currentColor" stroke-width="11"/>
+</svg>`;
+
+const ICON_SOUND_ON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  <path d="M11 5L6 9H2v6h4l5 4V5z"/>
+  <path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>
+  <path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>
+</svg>`;
+
+const ICON_SOUND_OFF = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  <path d="M11 5L6 9H2v6h4l5 4V5z"/>
+  <line x1="23" y1="9" x2="17" y2="15"/>
+  <line x1="17" y1="9" x2="23" y2="15"/>
+</svg>`;
+
+const ICON_HELP = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  <circle cx="12" cy="12" r="9.5"/>
+  <path d="M9.4 9.2a2.7 2.7 0 0 1 5.2.9c0 1.8-2.6 2.3-2.6 4.1"/>
+  <circle cx="12" cy="17.2" r="0.7" fill="currentColor" stroke="none"/>
+</svg>`;
+
+const ICON_HOME = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  <path d="M3 10.5L12 3l9 7.5"/>
+  <path d="M5 9.5V20a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9.5"/>
+</svg>`;
+
+const ICON_RESTART = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  <path d="M3 12a9 9 0 1 0 3-6.7L3 8"/>
+  <path d="M3 3v5h5"/>
+</svg>`;
+
+const ICON_CPU = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  <rect x="4" y="6" width="16" height="12" rx="3"/>
+  <path d="M12 2v4"/>
+  <circle cx="9.2" cy="12" r="1.2" fill="currentColor" stroke="none"/>
+  <circle cx="14.8" cy="12" r="1.2" fill="currentColor" stroke="none"/>
+</svg>`;
+
+const ICON_PVP = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  <circle cx="9" cy="8.5" r="3.2"/>
+  <path d="M3 19c0-2.8 2.7-4.8 6-4.8s6 2 6 4.8"/>
+  <circle cx="16.8" cy="9.5" r="2.5"/>
+  <path d="M16.5 14.5c2.4.2 4.5 1.8 4.5 4.2"/>
+</svg>`;
+
+const REPETITION_LIMIT = 3;
+
+// ==================== APP STATE ====================
+
+interface DragState {
+  pointerId: number;
+  fromIndex: number;
+  player: Player;
+  startX: number;
+  startY: number;
+  active: boolean;
+  hoveredCell: number | null;
+  ghostEl: HTMLElement | null;
+  cellWidth: number;
+}
+
+interface PendingMoveAnim {
+  from: number | null;
+  to: number;
+}
+
+interface AppState {
+  save: SaveData;
+  screen: MatchStatus;
+  board: Board;
+  turn: Player;
+  selectedIndex: number | null;
+  lastFromIndex: number | null;
+  lastPlacedIndex: number | null;
+  pendingAnim: PendingMoveAnim | null;
+  winResult: WinResult | null;
+  drawReason: 'repetition' | null;
+  positionCounts: Map<string, number>;
+  sessionScores: { X: number; O: number };
+  moveCount: number;
+  aiThinking: boolean;
+  showRules: boolean;
+  paused: boolean;
+  invalidCell: number | null;
+}
+
+const sound = new SoundEngine();
+
+const state: AppState = {
+  save: { ...DEFAULT_SAVE_DATA, stats: { ...DEFAULT_STATS } },
+  screen: 'menu',
+  board: createEmptyBoard(),
+  turn: 'X',
+  selectedIndex: null,
+  lastFromIndex: null,
+  lastPlacedIndex: null,
+  pendingAnim: null,
+  winResult: null,
+  drawReason: null,
+  positionCounts: new Map(),
+  sessionScores: { X: 0, O: 0 },
+  moveCount: 0,
+  aiThinking: false,
+  showRules: false,
+  paused: false,
+  invalidCell: null,
+};
+
+let dragState: DragState | null = null;
+let suppressClickOnce = false;
+let aiTimerId: number | null = null;
+let aiRemainingMs = 0;
+let aiScheduledAt = 0;
+let invalidTimerId: number | null = null;
+let gamesCompletedSinceAd = 0;
+
+const appEl = document.getElementById('app')!;
+const confettiCanvas = document.createElement('canvas');
+confettiCanvas.className = 'confetti-canvas';
+document.body.appendChild(confettiCanvas);
+const confetti = new ConfettiBurst(confettiCanvas);
+
+// ==================== HELPERS ====================
+
+function markSvg(player: Player): string {
+  return player === 'X' ? SVG_X : SVG_O;
+}
+
+function isHumanTurn(): boolean {
+  if (state.screen !== 'playing' || state.paused || state.aiThinking) return false;
+  if (state.save.mode === 'pvp') return true;
+  return state.turn === state.save.humanMark;
+}
+
+function playerLabel(player: Player): string {
+  if (state.save.mode === 'cpu') {
+    return player === state.save.humanMark ? 'You' : 'Computer';
+  }
+  return player === 'X' ? 'Player 1' : 'Player 2';
+}
+
+function cancelAITimer(): void {
+  if (aiTimerId !== null) {
+    window.clearTimeout(aiTimerId);
+    aiTimerId = null;
+  }
+  aiRemainingMs = 0;
+  aiScheduledAt = 0;
+}
+
+function pauseAITimer(): void {
+  if (aiTimerId !== null) {
+    window.clearTimeout(aiTimerId);
+    aiTimerId = null;
+    aiRemainingMs = Math.max(80, aiRemainingMs - (performance.now() - aiScheduledAt));
+  }
+}
+
+function resumeAITimer(): void {
+  if (state.aiThinking && aiTimerId === null && state.screen === 'playing' && !state.paused) {
+    const delay = aiRemainingMs > 0 ? aiRemainingMs : 300;
+    aiScheduledAt = performance.now();
+    aiRemainingMs = delay;
+    aiTimerId = window.setTimeout(executeAIMove, delay);
+  }
+}
+
+function scheduleAIMove(): void {
+  cancelAITimer();
+  if (state.screen !== 'playing' || state.save.mode !== 'cpu') return;
+  if (state.turn === state.save.humanMark) return;
+
+  state.aiThinking = true;
+  const phase = getPhase(state.board, state.turn);
+  const baseDelay = phase === 'move' ? 560 : 420;
+  const jitter = Math.floor(Math.random() * 180);
+  aiRemainingMs = baseDelay + jitter;
+  aiScheduledAt = performance.now();
+
+  if (!state.paused) {
+    aiTimerId = window.setTimeout(executeAIMove, aiRemainingMs);
+  }
+  render();
+}
+
+function executeAIMove(): void {
+  aiTimerId = null;
+  aiRemainingMs = 0;
+  if (state.screen !== 'playing' || state.paused || !state.aiThinking) return;
+
+  const move = chooseAIMove(state.board, state.turn, state.save.difficulty, state.positionCounts);
+  state.aiThinking = false;
+  commitMove(move);
+}
+
+function cleanupDrag(): void {
+  if (!dragState) return;
+  if (dragState.ghostEl) {
+    dragState.ghostEl.remove();
+  }
+  dragState = null;
+}
+
+function persistSave(): void {
+  void saveGameData(state.save);
+}
+
+// ==================== MATCH FLOW ====================
+
+function resetMatchState(resetSessionScores = false): void {
+  cancelAITimer();
+  cleanupDrag();
+  confetti.clear();
+
+  state.board = createEmptyBoard();
+  state.turn = 'X';
+  state.selectedIndex = null;
+  state.lastFromIndex = null;
+  state.lastPlacedIndex = null;
+  state.pendingAnim = null;
+  state.winResult = null;
+  state.drawReason = null;
+  state.moveCount = 0;
+  state.aiThinking = false;
+  state.invalidCell = null;
+  state.positionCounts = new Map([[getPositionKey(state.board, state.turn), 1]]);
+  if (resetSessionScores) {
+    state.sessionScores = { X: 0, O: 0 };
+  }
+  state.screen = 'playing';
+}
+
+function startNewGame(resetSessionScores = true): void {
+  sound.unlock();
+  sound.playClick();
+  resetMatchState(resetSessionScores);
+  render();
+  if (state.save.mode === 'cpu' && state.turn !== state.save.humanMark) {
+    scheduleAIMove();
+  }
+}
+
+async function handleRematch(): Promise<void> {
+  sound.unlock();
+  sound.playClick();
+  if (gamesCompletedSinceAd >= 2) {
+    gamesCompletedSinceAd = 0;
+    await requestInterstitialIfAvailable();
+  }
+  resetMatchState(false);
+  render();
+  if (state.save.mode === 'cpu' && state.turn !== state.save.humanMark) {
+    scheduleAIMove();
+  }
+}
+
+async function goToMenu(): Promise<void> {
+  sound.unlock();
+  sound.playClick();
+  cancelAITimer();
+  cleanupDrag();
+  confetti.clear();
+  if (state.screen === 'win' || state.screen === 'draw') {
+    if (gamesCompletedSinceAd >= 2) {
+      gamesCompletedSinceAd = 0;
+      await requestInterstitialIfAvailable();
+    }
+  }
+  state.screen = 'menu';
+  state.aiThinking = false;
+  state.selectedIndex = null;
+  render();
+}
+
+function commitMove(move: GameMove): void {
+  if (!isLegalMove(state.board, move)) return;
+
+  // Snapshot old cell rect before mutating DOM for smooth FLIP glide on piece relocation
+  let fromRect: DOMRect | null = null;
+  if (move.from !== null) {
+    const fromCell = document.querySelector<HTMLElement>(`.cell[data-index="${move.from}"] .piece`);
+    if (fromCell) fromRect = fromCell.getBoundingClientRect();
+  }
+
+  state.board = applyMove(state.board, move);
+  state.selectedIndex = null;
+  state.lastFromIndex = move.from;
+  state.lastPlacedIndex = move.to;
+  state.pendingAnim = { from: move.from, to: move.to };
+  state.moveCount += 1;
+
+  if (move.from === null) {
+    sound.playPlace(move.player === 'X');
+  } else {
+    sound.playRelocate(move.player === 'X');
+  }
+
+  const winner = checkWinner(state.board);
+  if (winner) {
+    handleWin(winner);
+    render();
+    runMoveGlide(move.to, fromRect);
+    triggerWinCelebration(winner);
+    return;
+  }
+
+  const nextTurn = otherPlayer(move.player);
+  const posKey = getPositionKey(state.board, nextTurn);
+  const occurrences = (state.positionCounts.get(posKey) ?? 0) + 1;
+  state.positionCounts.set(posKey, occurrences);
+
+  if (occurrences >= REPETITION_LIMIT) {
+    handleDraw();
+    render();
+    runMoveGlide(move.to, fromRect);
+    return;
+  }
+
+  state.turn = nextTurn;
+  render();
+  runMoveGlide(move.to, fromRect);
+
+  if (state.save.mode === 'cpu' && state.turn !== state.save.humanMark) {
+    scheduleAIMove();
+  }
+}
+
+function runMoveGlide(toIndex: number, fromRect: DOMRect | null): void {
+  if (!fromRect) return;
+  const pieceEl = document.querySelector<HTMLElement>(`.cell[data-index="${toIndex}"] .piece`);
+  if (!pieceEl) return;
+
+  const toRect = pieceEl.getBoundingClientRect();
+  const dx = fromRect.left + fromRect.width / 2 - (toRect.left + toRect.width / 2);
+  const dy = fromRect.top + fromRect.height / 2 - (toRect.top + toRect.height / 2);
+
+  if (Math.hypot(dx, dy) < 2) return;
+
+  pieceEl.animate(
+    [
+      { transform: `translate(${dx}px, ${dy}px) scale(1.08)` },
+      { transform: 'translate(0, 0) scale(1)' },
+    ],
+    {
+      duration: 280,
+      easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+    },
+  );
+}
+
+function handleWin(result: WinResult): void {
+  cancelAITimer();
+  state.screen = 'win';
+  state.winResult = result;
+  state.sessionScores[result.winner] += 1;
+  gamesCompletedSinceAd += 1;
+
+  const stats = state.save.stats;
+  if (state.save.mode === 'cpu') {
+    if (result.winner === state.save.humanMark) {
+      if (state.save.difficulty === 'easy') {
+        stats.cpuEasyWins += 1;
+        stats.totalScore += 10;
+      } else if (state.save.difficulty === 'medium') {
+        stats.cpuMediumWins += 1;
+        stats.totalScore += 25;
+      } else {
+        stats.cpuHardWins += 1;
+        stats.totalScore += 50;
+      }
+      stats.currentStreak += 1;
+      stats.bestStreak = Math.max(stats.bestStreak, stats.currentStreak);
+      sound.playWin();
+      void sendPlayerScore(stats.totalScore);
+    } else {
+      stats.cpuLosses += 1;
+      stats.currentStreak = 0;
+      sound.playLose();
+    }
+  } else {
+    if (result.winner === 'X') stats.pvpXWins += 1;
+    else stats.pvpOWins += 1;
+    sound.playWin();
+  }
+
+  persistSave();
+}
+
+function handleDraw(): void {
+  cancelAITimer();
+  state.screen = 'draw';
+  state.drawReason = 'repetition';
+  gamesCompletedSinceAd += 1;
+
+  if (state.save.mode === 'cpu') {
+    state.save.stats.cpuDraws += 1;
+  } else {
+    state.save.stats.pvpDraws += 1;
+  }
+  sound.playDraw();
+  persistSave();
+}
+
+function triggerWinCelebration(result: WinResult): void {
+  const middleIdx = result.line[1];
+  const cellEl = document.querySelector<HTMLElement>(`.cell[data-index="${middleIdx}"]`);
+  const rect = cellEl?.getBoundingClientRect();
+  const x = rect ? rect.left + rect.width / 2 : window.innerWidth / 2;
+  const y = rect ? rect.top + rect.height / 2 : window.innerHeight / 2;
+  const color = result.winner === 'X' ? '#d95a38' : '#1c7f77';
+  confetti.burst(x, y, color);
+}
+
+function pulseInvalid(cellIndex: number): void {
+  sound.playInvalid();
+  state.invalidCell = cellIndex;
+  if (invalidTimerId !== null) window.clearTimeout(invalidTimerId);
+  render();
+  invalidTimerId = window.setTimeout(() => {
+    state.invalidCell = null;
+    invalidTimerId = null;
+    const cell = document.querySelector<HTMLElement>(`.cell[data-index="${cellIndex}"]`);
+    cell?.classList.remove('is-invalid');
+  }, 300);
+}
+
+// ==================== CELL INTERACTION (CLICK + DRAG) ====================
+
+function handleCellClick(index: number): void {
+  if (suppressClickOnce) {
+    suppressClickOnce = false;
+    return;
+  }
+  if (!isHumanTurn()) return;
+  sound.unlock();
+
+  const phase = getPhase(state.board, state.turn);
+  const cellValue = state.board[index];
+
+  if (phase === 'place') {
+    if (cellValue === null) {
+      commitMove({ player: state.turn, from: null, to: index });
+    } else {
+      pulseInvalid(index);
+    }
+    return;
+  }
+
+  // Move phase (3 pieces already on board)
+  if (cellValue === state.turn) {
+    if (state.selectedIndex === index) {
+      state.selectedIndex = null;
+      sound.playPutDown();
+    } else {
+      state.selectedIndex = index;
+      sound.playPickUp();
+    }
+    render();
+    return;
+  }
+
+  if (cellValue === null) {
+    if (state.selectedIndex !== null) {
+      commitMove({ player: state.turn, from: state.selectedIndex, to: index });
+    } else {
+      // Gentle cue telling user to pick one of their 3 pieces first
+      pulseInvalid(index);
+    }
+    return;
+  }
+
+  // Clicked opponent's piece
+  pulseInvalid(index);
+}
+
+function handleCellPointerDown(e: PointerEvent, index: number): void {
+  if (e.button !== 0 && e.pointerType === 'mouse') return;
+  if (!isHumanTurn()) return;
+
+  const phase = getPhase(state.board, state.turn);
+  if (phase !== 'move' || state.board[index] !== state.turn) return;
+
+  sound.unlock();
+  const cellEl = e.currentTarget as HTMLElement;
+  const rect = cellEl.getBoundingClientRect();
+
+  dragState = {
+    pointerId: e.pointerId,
+    fromIndex: index,
+    player: state.turn,
+    startX: e.clientX,
+    startY: e.clientY,
+    active: false,
+    hoveredCell: null,
+    ghostEl: null,
+    cellWidth: rect.width * 0.78,
+  };
+}
+
+function handleGlobalPointerMove(e: PointerEvent): void {
+  if (!dragState || e.pointerId !== dragState.pointerId) return;
+
+  const dist = Math.hypot(e.clientX - dragState.startX, e.clientY - dragState.startY);
+  if (!dragState.active && dist >= 7) {
+    dragState.active = true;
+    state.selectedIndex = dragState.fromIndex;
+    sound.playPickUp();
+
+    const ghost = document.createElement('div');
+    ghost.className = `drag-ghost is-${dragState.player.toLowerCase()}`;
+    ghost.style.width = `${dragState.cellWidth}px`;
+    ghost.style.height = `${dragState.cellWidth}px`;
+    ghost.innerHTML = markSvg(dragState.player);
+    ghost.style.left = `${e.clientX}px`;
+    ghost.style.top = `${e.clientY}px`;
+    document.body.appendChild(ghost);
+    dragState.ghostEl = ghost;
+    render();
+  }
+
+  if (dragState.active && dragState.ghostEl) {
+    dragState.ghostEl.style.left = `${e.clientX}px`;
+    dragState.ghostEl.style.top = `${e.clientY}px`;
+
+    const elUnder = document.elementFromPoint(e.clientX, e.clientY);
+    const targetCell = elUnder?.closest<HTMLElement>('.cell');
+    const nextHover = targetCell ? Number(targetCell.dataset.index) : null;
+    const validTarget =
+      nextHover !== null && state.board[nextHover] === null ? nextHover : null;
+
+    if (dragState.hoveredCell !== validTarget) {
+      if (dragState.hoveredCell !== null) {
+        document
+          .querySelector(`.cell[data-index="${dragState.hoveredCell}"]`)
+          ?.classList.remove('is-drag-over');
+      }
+      if (validTarget !== null) {
+        document
+          .querySelector(`.cell[data-index="${validTarget}"]`)
+          ?.classList.add('is-drag-over');
+      }
+      dragState.hoveredCell = validTarget;
+    }
+  }
+}
+
+function handleGlobalPointerUp(e: PointerEvent): void {
+  if (!dragState || e.pointerId !== dragState.pointerId) return;
+
+  const finishedDrag = dragState;
+  cleanupDrag();
+
+  if (!finishedDrag.active) return;
+
+  suppressClickOnce = true;
+  window.setTimeout(() => {
+    suppressClickOnce = false;
+  }, 60);
+
+  if (
+    finishedDrag.hoveredCell !== null &&
+    state.board[finishedDrag.hoveredCell] === null &&
+    isHumanTurn()
+  ) {
+    commitMove({
+      player: finishedDrag.player,
+      from: finishedDrag.fromIndex,
+      to: finishedDrag.hoveredCell,
+    });
+  } else {
+    render();
+  }
+}
+
+function handleGlobalKeyDown(e: KeyboardEvent): void {
+  if (e.key === 'Escape') {
+    if (state.showRules) {
+      state.showRules = false;
+      render();
+    } else if (state.selectedIndex !== null) {
+      state.selectedIndex = null;
+      sound.playPutDown();
+      render();
+    }
+  }
+}
+
+// ==================== RENDERING ====================
+
+function getStatusBanner(): { text: string; className: string; dots?: boolean } {
+  if (state.screen === 'win' && state.winResult) {
+    const winner = state.winResult.winner;
+    if (state.save.mode === 'cpu') {
+      return {
+        text: winner === state.save.humanMark ? 'You win!' : 'Computer wins',
+        className: 'status-banner is-win',
+      };
+    }
+    return {
+      text: `${playerLabel(winner)} (${winner}) wins!`,
+      className: 'status-banner is-win',
+    };
+  }
+
+  if (state.screen === 'draw') {
+    return {
+      text: 'Draw — same position repeated 3 times',
+      className: 'status-banner is-draw',
+    };
+  }
+
+  if (state.aiThinking) {
+    return {
+      text: 'Computer thinking',
+      className: 'status-banner is-thinking',
+      dots: true,
+    };
+  }
+
+  const phase = getPhase(state.board, state.turn);
+  const label = state.save.mode === 'cpu' ? 'Your turn' : `${playerLabel(state.turn)}`;
+
+  if (phase === 'place') {
+    const left = getRemainingPieces(state.board, state.turn);
+    return {
+      text: `${label} · Place ${state.turn} (${left} left)`,
+      className: 'status-banner',
+    };
+  }
+
+  const shiftClass = state.turn === 'X' ? 'status-banner is-shift-x' : 'status-banner is-shift-o';
+  if (state.selectedIndex !== null) {
+    return {
+      text: `Tap an empty square to move ${state.turn}`,
+      className: shiftClass,
+    };
+  }
+  return {
+    text: `${label} · Move an ${state.turn}`,
+    className: shiftClass,
+  };
+}
+
+function renderPlayerCard(player: Player): string {
+  const isTurn = state.screen === 'playing' && state.turn === player;
+  const isWinner = state.screen === 'win' && state.winResult?.winner === player;
+  const remaining = getRemainingPieces(state.board, player);
+  const inShift = remaining === 0;
+  const lower = player.toLowerCase();
+
+  let pipsHtml = '';
+  for (let i = 0; i < MAX_PIECES_PER_PLAYER; i++) {
+    const filled = i < remaining;
+    pipsHtml += `<span class="pip ${filled ? `is-filled is-${lower}` : 'is-empty'}"></span>`;
+  }
+
+  const pipsText = inShift ? 'Shift' : `${remaining} left`;
+  const activeClass = isTurn || isWinner ? 'is-active' : state.screen === 'playing' ? 'is-inactive' : '';
+
+  return `
+    <div class="player-card is-${lower} ${activeClass}">
+      <div class="player-info">
+        <div class="player-name-row">
+          <span class="player-mark-badge is-${lower}">${markSvg(player)}</span>
+          <span class="player-name">${playerLabel(player)}</span>
+        </div>
+        <div class="pips-row" aria-label="${remaining} pieces left to place">
+          ${pipsHtml}
+          <span class="pips-label ${inShift ? 'is-shift' : ''}">${pipsText}</span>
+        </div>
+      </div>
+      <div class="player-score">${state.sessionScores[player]}</div>
+    </div>
+  `;
+}
+
+function renderWinLineSvg(): string {
+  if (state.screen !== 'win' || !state.winResult) return '';
+  const cls = state.winResult.winner === 'X' ? 'is-x' : 'is-o';
+  return `<svg class="win-line-svg" aria-hidden="true"><line id="win-line-el" class="win-line-path ${cls}" x1="0" y1="0" x2="0" y2="0" /></svg>`;
+}
+
+function alignWinLineSvg(): void {
+  if (state.screen !== 'win' || !state.winResult) return;
+  const svg = document.querySelector<SVGSVGElement>('.win-line-svg');
+  const lineEl = document.getElementById('win-line-el');
+  const wrap = document.querySelector<HTMLElement>('.board-wrap');
+  const startCell = document.querySelector<HTMLElement>(`.cell[data-index="${state.winResult.line[0]}"]`);
+  const endCell = document.querySelector<HTMLElement>(`.cell[data-index="${state.winResult.line[2]}"]`);
+  if (!svg || !lineEl || !wrap || !startCell || !endCell) return;
+
+  const wrapRect = wrap.getBoundingClientRect();
+  const sRect = startCell.getBoundingClientRect();
+  const eRect = endCell.getBoundingClientRect();
+
+  const x1 = sRect.left + sRect.width / 2 - wrapRect.left;
+  const y1 = sRect.top + sRect.height / 2 - wrapRect.top;
+  const x2 = eRect.left + eRect.width / 2 - wrapRect.left;
+  const y2 = eRect.top + eRect.height / 2 - wrapRect.top;
+
+  // Slightly extend past the outer piece centers for crisp visual balance
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const len = Math.hypot(dx, dy) || 1;
+  const pad = Math.min(sRect.width, sRect.height) * 0.12;
+  const ex1 = x1 - (dx / len) * pad;
+  const ey1 = y1 - (dy / len) * pad;
+  const ex2 = x2 + (dx / len) * pad;
+  const ey2 = y2 + (dy / len) * pad;
+  const totalLen = Math.ceil(len + pad * 2);
+
+  svg.setAttribute('viewBox', `0 0 ${wrapRect.width} ${wrapRect.height}`);
+  lineEl.setAttribute('x1', ex1.toFixed(1));
+  lineEl.setAttribute('y1', ey1.toFixed(1));
+  lineEl.setAttribute('x2', ex2.toFixed(1));
+  lineEl.setAttribute('y2', ey2.toFixed(1));
+  lineEl.style.strokeDasharray = `${totalLen}`;
+  lineEl.style.strokeDashoffset = `${totalLen}`;
+}
+
+function renderMenu(): string {
+  const { mode, difficulty, humanMark, stats } = state.save;
+  const cpuTotalWins = stats.cpuEasyWins + stats.cpuMediumWins + stats.cpuHardWins;
+  const hasStats =
+    cpuTotalWins + stats.cpuLosses + stats.cpuDraws + stats.pvpXWins + stats.pvpOWins > 0;
+
+  return `
+    <div class="menu-screen">
+      <div class="menu-header-bar">
+        <button id="btn-rules" class="icon-btn" type="button" aria-label="How to play" title="How to play">
+          ${ICON_HELP}
+        </button>
+        <button id="btn-sound" class="icon-btn ${sound.isEffectiveEnabled() ? '' : 'is-muted'}" type="button" aria-label="${sound.isEffectiveEnabled() ? 'Mute sound' : 'Unmute sound'}" title="${sound.isEffectiveEnabled() ? 'Mute sound' : 'Unmute sound'}">
+          ${sound.isEffectiveEnabled() ? ICON_SOUND_ON : ICON_SOUND_OFF}
+        </button>
+      </div>
+
+      <div class="hero">
+        <div class="hero-emblem" aria-hidden="true">
+          <div class="emblem-cell" style="color:var(--x-color)">${SVG_X}</div>
+          <div class="emblem-cell"></div>
+          <div class="emblem-cell" style="color:var(--o-color)">${SVG_O}</div>
+          <div class="emblem-cell"></div>
+          <div class="emblem-cell emblem-shift" style="color:var(--x-color)">${SVG_X}</div>
+          <div class="emblem-cell"></div>
+          <div class="emblem-cell emblem-shift-alt" style="color:var(--o-color)">${SVG_O}</div>
+          <div class="emblem-cell"></div>
+          <div class="emblem-cell" style="color:var(--x-color)">${SVG_X}</div>
+        </div>
+        <h1 class="hero-title">Tic Tac <span class="accent-trio">Trio</span></h1>
+        <p class="hero-subtitle">3 marks each. Once all 3 are placed, shift them to win.</p>
+      </div>
+
+      <div class="menu-card">
+        <div>
+          <div class="section-label">Game Mode</div>
+          <div class="mode-grid">
+            <button id="btn-mode-cpu" class="mode-btn ${mode === 'cpu' ? 'is-active' : ''}" type="button">
+              <span class="mode-btn-title">${ICON_CPU} Vs Computer</span>
+              <span class="mode-btn-sub">Solo challenge</span>
+            </button>
+            <button id="btn-mode-pvp" class="mode-btn ${mode === 'pvp' ? 'is-active' : ''}" type="button">
+              <span class="mode-btn-title">${ICON_PVP} 2 Players</span>
+              <span class="mode-btn-sub">Pass &amp; play</span>
+            </button>
+          </div>
+        </div>
+
+        ${
+          mode === 'cpu'
+            ? `
+          <div class="cpu-options">
+            <div>
+              <div class="section-label">Difficulty</div>
+              <div class="segmented" role="group" aria-label="AI Difficulty">
+                <button class="seg-btn ${difficulty === 'easy' ? 'is-active' : ''}" data-diff="easy" type="button">Easy</button>
+                <button class="seg-btn ${difficulty === 'medium' ? 'is-active' : ''}" data-diff="medium" type="button">Medium</button>
+                <button class="seg-btn ${difficulty === 'hard' ? 'is-active' : ''}" data-diff="hard" type="button">Hard</button>
+              </div>
+            </div>
+            <div>
+              <div class="section-label">Play As</div>
+              <div class="segmented two-col" role="group" aria-label="Choose your mark">
+                <button class="seg-btn ${humanMark === 'X' ? 'is-active' : ''}" data-mark="X" type="button">
+                  <span class="seg-dot is-x"></span> X (First)
+                </button>
+                <button class="seg-btn ${humanMark === 'O' ? 'is-active' : ''}" data-mark="O" type="button">
+                  <span class="seg-dot is-o"></span> O (Second)
+                </button>
+              </div>
+            </div>
+          </div>
+        `
+            : ''
+        }
+
+        <button id="btn-play" class="play-btn" type="button">Start Game</button>
+      </div>
+
+      ${
+        hasStats
+          ? `
+        <div class="stats-strip" aria-label="Your stats">
+          <span><strong>${cpuTotalWins}</strong>CPU Wins</span>
+          <span><strong>${stats.bestStreak}</strong>Best Streak</span>
+          <span><strong>${stats.totalScore}</strong>Score</span>
+        </div>
+      `
+          : ''
+      }
+    </div>
+  `;
+}
+
+function renderGame(): string {
+  const phase = getPhase(state.board, state.turn);
+  const humanActive = isHumanTurn();
+  const status = getStatusBanner();
+  const winSet = new Set(state.winResult?.line ?? []);
+  const modeChip =
+    state.save.mode === 'cpu'
+      ? `CPU · ${state.save.difficulty}`
+      : '2 Players';
+
+  let cellsHtml = '';
+  for (let i = 0; i < 9; i++) {
+    const val = state.board[i];
+    const classes = ['cell'];
+    const isSelected = state.selectedIndex === i;
+    const isDraggingSource = dragState?.active && dragState.fromIndex === i;
+    const isWinCell = winSet.has(i);
+
+    if (val === null) {
+      classes.push('is-empty');
+      if (humanActive && phase === 'place') {
+        classes.push('is-placeable');
+      }
+      if (humanActive && phase === 'move' && state.selectedIndex !== null) {
+        classes.push('is-target', `is-target-${state.turn.toLowerCase()}`);
+      }
+      if (state.lastFromIndex === i && state.screen === 'playing') {
+        classes.push('is-last-from');
+      }
+    } else {
+      classes.push(`is-${val.toLowerCase()}-cell`);
+      if (humanActive && phase === 'move' && val === state.turn && !isSelected) {
+        classes.push('is-movable');
+      }
+      if (isSelected) classes.push('is-selected');
+      if (isDraggingSource) classes.push('is-dragging-source');
+      if (state.screen === 'win') {
+        classes.push(isWinCell ? 'is-winner' : 'is-dimmed');
+      }
+    }
+
+    if (state.invalidCell === i) classes.push('is-invalid');
+
+    const isFreshPlace =
+      state.pendingAnim !== null &&
+      state.pendingAnim.from === null &&
+      state.pendingAnim.to === i;
+
+    const ariaLabel =
+      val === null
+        ? `Square ${i + 1}, empty`
+        : `Square ${i + 1}, ${val}${isSelected ? ', selected' : ''}`;
+
+    cellsHtml += `
+      <button
+        type="button"
+        class="${classes.join(' ')}"
+        data-index="${i}"
+        aria-label="${ariaLabel}"
+      >
+        ${val === null && humanActive ? `<span class="cell-ghost is-${state.turn.toLowerCase()}">${markSvg(state.turn)}</span>` : ''}
+        ${val !== null ? `<span class="piece is-${val.toLowerCase()} ${isFreshPlace ? 'anim-place' : ''}">${markSvg(val)}</span>` : ''}
+      </button>
+    `;
+  }
+
+  const bottomHtml =
+    state.screen === 'win' || state.screen === 'draw'
+      ? `
+      <div class="result-actions">
+        <button id="btn-menu-end" class="btn" type="button">Menu</button>
+        <button id="btn-rematch" class="btn is-primary" type="button">${ICON_RESTART} Play Again</button>
+      </div>
+    `
+      : `
+      <button id="btn-restart" class="btn" type="button">${ICON_RESTART} Restart</button>
+      <span class="move-meta">Move ${state.moveCount}</span>
+    `;
+
+  return `
+    <div class="game-screen">
+      <header class="topbar">
+        <button id="btn-home" class="brand-btn" type="button" aria-label="Back to menu">
+          <span>Tic Tac Trio</span>
+          <span class="brand-chip">${modeChip}</span>
+        </button>
+        <div class="topbar-actions">
+          <button id="btn-rules" class="icon-btn" type="button" aria-label="How to play" title="How to play">
+            ${ICON_HELP}
+          </button>
+          <button id="btn-sound" class="icon-btn ${sound.isEffectiveEnabled() ? '' : 'is-muted'}" type="button" aria-label="${sound.isEffectiveEnabled() ? 'Mute sound' : 'Unmute sound'}" title="${sound.isEffectiveEnabled() ? 'Mute sound' : 'Unmute sound'}">
+            ${sound.isEffectiveEnabled() ? ICON_SOUND_ON : ICON_SOUND_OFF}
+          </button>
+          <button id="btn-home-icon" class="icon-btn" type="button" aria-label="Menu" title="Menu">
+            ${ICON_HOME}
+          </button>
+        </div>
+      </header>
+
+      <main class="game-main">
+        <div class="players-row">
+          ${renderPlayerCard('X')}
+          ${renderPlayerCard('O')}
+        </div>
+
+        <div class="${status.className}" role="status" aria-live="polite">
+          <span>${status.text}</span>
+          ${status.dots ? '<span class="thinking-dots"><span></span><span></span><span></span></span>' : ''}
+        </div>
+
+        <div class="board-wrap">
+          <div class="board-tray" role="grid" aria-label="Tic Tac Trio board">
+            ${cellsHtml}
+          </div>
+          ${renderWinLineSvg()}
+        </div>
+
+        <div class="bottom-bar">
+          ${bottomHtml}
+        </div>
+      </main>
+    </div>
+  `;
+}
+
+function renderRulesModal(): string {
+  if (!state.showRules) return '';
+  return `
+    <div id="rules-overlay" class="overlay" role="dialog" aria-modal="true" aria-labelledby="rules-title">
+      <div class="modal-card">
+        <h2 id="rules-title" class="modal-title">How to Play</h2>
+        <ul class="rules-list">
+          <li class="rules-item">
+            <span class="rules-num">1</span>
+            <span class="rules-text"><strong>3 marks each.</strong> Take turns placing your X or O until you have 3 pieces on the board.</span>
+          </li>
+          <li class="rules-item">
+            <span class="rules-num">2</span>
+            <span class="rules-text"><strong>Shift to win.</strong> Once all 3 are placed, pick up one of your pieces and move (or drag) it to any empty square.</span>
+          </li>
+          <li class="rules-item">
+            <span class="rules-num">3</span>
+            <span class="rules-text"><strong>Line up 3 in a row</strong> horizontally, vertically, or diagonally. Repeating the exact same board 3 times ends in a draw.</span>
+          </li>
+        </ul>
+        <button id="btn-close-rules" class="btn is-primary" type="button">Got it</button>
+      </div>
+    </div>
+  `;
+}
+
+function renderPauseOverlay(): string {
+  if (!state.paused) return '';
+  return `
+    <div class="overlay" role="dialog" aria-modal="true" aria-label="Game paused">
+      <div class="modal-card pause-card">
+        <h2 class="modal-title">Paused</h2>
+        <p class="pause-sub">Your match is right where you left it.</p>
+      </div>
+    </div>
+  `;
+}
+
+function bindEvents(): void {
+  document.getElementById('btn-rules')?.addEventListener('click', () => {
+    sound.unlock();
+    sound.playClick();
+    state.showRules = true;
+    render();
+  });
+
+  document.getElementById('btn-close-rules')?.addEventListener('click', () => {
+    sound.unlock();
+    sound.playClick();
+    state.showRules = false;
+    render();
+  });
+
+  document.getElementById('rules-overlay')?.addEventListener('click', (e) => {
+    if (e.target === e.currentTarget) {
+      state.showRules = false;
+      render();
+    }
+  });
+
+  document.getElementById('btn-sound')?.addEventListener('click', () => {
+    sound.unlock();
+    const next = !state.save.soundEnabled;
+    state.save.soundEnabled = next;
+    sound.setUserEnabled(next);
+    if (next) sound.playClick();
+    persistSave();
+    render();
+  });
+
+  if (state.screen === 'menu') {
+    document.getElementById('btn-mode-cpu')?.addEventListener('click', () => {
+      sound.unlock();
+      sound.playClick();
+      state.save.mode = 'cpu';
+      persistSave();
+      render();
+    });
+
+    document.getElementById('btn-mode-pvp')?.addEventListener('click', () => {
+      sound.unlock();
+      sound.playClick();
+      state.save.mode = 'pvp';
+      persistSave();
+      render();
+    });
+
+    document.querySelectorAll<HTMLButtonElement>('[data-diff]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        sound.unlock();
+        sound.playClick();
+        const diff = btn.dataset.diff as Difficulty;
+        state.save.difficulty = diff;
+        persistSave();
+        render();
+      });
+    });
+
+    document.querySelectorAll<HTMLButtonElement>('[data-mark]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        sound.unlock();
+        sound.playClick();
+        const mark = btn.dataset.mark as Player;
+        state.save.humanMark = mark;
+        persistSave();
+        render();
+      });
+    });
+
+    document.getElementById('btn-play')?.addEventListener('click', () => {
+      startNewGame(true);
+    });
+    return;
+  }
+
+  document.getElementById('btn-home')?.addEventListener('click', () => void goToMenu());
+  document.getElementById('btn-home-icon')?.addEventListener('click', () => void goToMenu());
+  document.getElementById('btn-menu-end')?.addEventListener('click', () => void goToMenu());
+
+  document.getElementById('btn-restart')?.addEventListener('click', () => {
+    sound.unlock();
+    sound.playClick();
+    resetMatchState(false);
+    render();
+    if (state.save.mode === 'cpu' && state.turn !== state.save.humanMark) {
+      scheduleAIMove();
+    }
+  });
+
+  document.getElementById('btn-rematch')?.addEventListener('click', () => void handleRematch());
+
+  document.querySelectorAll<HTMLButtonElement>('.cell').forEach((cell) => {
+    const index = Number(cell.dataset.index);
+    cell.addEventListener('click', () => handleCellClick(index));
+    cell.addEventListener('pointerdown', (e) => handleCellPointerDown(e, index));
+  });
+}
+
+function render(): void {
+  const screenHtml = state.screen === 'menu' ? renderMenu() : renderGame();
+  appEl.innerHTML = `
+    <div class="shell">
+      ${screenHtml}
+    </div>
+    ${renderRulesModal()}
+    ${renderPauseOverlay()}
+  `;
+  // Consume one-shot enter animation flag after rendering
+  state.pendingAnim = null;
+  alignWinLineSvg();
+  bindEvents();
+}
+
+// ==================== BOOTSTRAP & PLAYABLES LIFECYCLE ====================
+
+async function init(): Promise<void> {
+  // Wire global drag/keyboard/resize handlers once
+  window.addEventListener('pointermove', handleGlobalPointerMove);
+  window.addEventListener('pointerup', handleGlobalPointerUp);
+  window.addEventListener('pointercancel', handleGlobalPointerUp);
+  window.addEventListener('keydown', handleGlobalKeyDown);
+  window.addEventListener('resize', alignWinLineSvg);
+
+  // Sync platform audio and pause/resume immediately before game start
+  sound.setPlatformEnabled(isPlatformAudioEnabled());
+  subscribeAudioEnabledChange((enabled) => {
+    sound.setPlatformEnabled(enabled);
+    render();
+  });
+
+  subscribePause(() => {
+    state.paused = true;
+    sound.setPaused(true);
+    confetti.setPaused(true);
+    pauseAITimer();
+    cleanupDrag();
+    render();
+  });
+
+  subscribeResume(() => {
+    state.paused = false;
+    sound.setPaused(false);
+    confetti.setPaused(false);
+    resumeAITimer();
+    render();
+  });
+
+  // Render first frame ASAP so YouTube Playables removes its loading splash promptly
+  render();
+  requestAnimationFrame(() => {
+    notifyFirstFrameReady();
+  });
+
+  try {
+    const loaded = await loadGameData();
+    state.save = loaded;
+    sound.setUserEnabled(loaded.soundEnabled);
+    render();
+  } catch {
+    logErrorSafe();
+  }
+
+  notifyGameReady();
+}
+
+void init();

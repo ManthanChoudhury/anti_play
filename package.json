@@ -1,0 +1,17 @@
+{
+  "name": "tic-tac-trio",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Tic Tac Trio — a 3-piece shifting Tic-Tac-Toe game built for YouTube Playables",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "package": "npm run build && rm -f tic-tac-trio-playable.zip && cd dist && zip -r ../tic-tac-trio-playable.zip ."
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2",
+    "vite": "^6.0.7"
+  }
+}
