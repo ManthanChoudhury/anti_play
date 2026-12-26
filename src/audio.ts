@@ -300,4 +300,42 @@ export class SoundEngine {
       this.scheduleTone(ctx, out, now, 293.66, 293.66, 0.28, 'sine', 0.14, 0.17);
     });
   }
+
+  public playHint(): void {
+    this.withReadyContext((ctx, out, now) => {
+      this.scheduleTone(ctx, out, now, 659.25, 659.25, 0.12, 'sine', 0.22, 0);
+      this.scheduleTone(ctx, out, now, 987.77, 987.77, 0.24, 'triangle', 0.22, 0.08);
+      this.scheduleTone(ctx, out, now, 1318.5, 1318.5, 0.28, 'sine', 0.1, 0.14);
+    });
+  }
+
+  public playAchievement(): void {
+    this.withReadyContext((ctx, out, now) => {
+      this.scheduleTone(ctx, out, now, 587.33, 587.33, 0.14, 'triangle', 0.22, 0);
+      this.scheduleTone(ctx, out, now, 739.99, 739.99, 0.14, 'triangle', 0.22, 0.09);
+      this.scheduleTone(ctx, out, now, 880.0, 880.0, 0.16, 'triangle', 0.24, 0.18);
+      this.scheduleTone(ctx, out, now, 1174.66, 1174.66, 0.42, 'sine', 0.26, 0.27);
+      this.scheduleNoise(ctx, out, now, 'highpass', 3000, 2400, 0.9, 0.1, 0.12, 0.27);
+    });
+  }
+
+  public playTournamentWin(): void {
+    this.withReadyContext((ctx, out, now) => {
+      // Grand ascending royal fanfare
+      this.scheduleTone(ctx, out, now, 523.25, 523.25, 0.15, 'triangle', 0.28, 0.0);
+      this.scheduleTone(ctx, out, now, 523.25, 523.25, 0.12, 'triangle', 0.24, 0.14);
+      this.scheduleTone(ctx, out, now, 523.25, 523.25, 0.12, 'triangle', 0.24, 0.25);
+      this.scheduleTone(ctx, out, now, 659.25, 659.25, 0.22, 'triangle', 0.3, 0.38);
+      this.scheduleTone(ctx, out, now, 783.99, 783.99, 0.22, 'triangle', 0.3, 0.56);
+      this.scheduleTone(ctx, out, now, 1046.5, 1046.5, 0.65, 'triangle', 0.36, 0.74, 5.5, 9);
+      this.scheduleTone(ctx, out, now, 523.25, 523.25, 0.65, 'sine', 0.2, 0.74);
+      this.scheduleTone(ctx, out, now, 659.25, 659.25, 0.65, 'sine', 0.2, 0.74);
+      this.scheduleTone(ctx, out, now, 783.99, 783.99, 0.65, 'sine', 0.18, 0.74);
+      // Celebration claps / sparkle pops
+      this.scheduleNoise(ctx, out, now, 'bandpass', 1900, 1200, 1.3, 0.08, 0.24, 0.38);
+      this.scheduleNoise(ctx, out, now, 'bandpass', 2100, 1300, 1.3, 0.08, 0.26, 0.56);
+      this.scheduleNoise(ctx, out, now, 'bandpass', 2300, 1400, 1.1, 0.12, 0.28, 0.74);
+      this.scheduleNoise(ctx, out, now, 'highpass', 3200, 2600, 0.8, 0.2, 0.16, 0.9);
+    });
+  }
 }

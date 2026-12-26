@@ -1,5 +1,7 @@
 import './styles.css';
 
+import { ACHIEVEMENTS, evaluateNewAchievements } from './achievements';
+import type { AchievementDef } from './achievements';
 import { chooseAIMove } from './ai';
 import { SoundEngine } from './audio';
 import { ConfettiBurst } from './confetti';
@@ -8,12 +10,15 @@ import {
   applyMove,
   checkWinner,
   createEmptyBoard,
+  findImmediateWinningMoves,
   getPhase,
   getPositionKey,
   getRemainingPieces,
   isLegalMove,
   otherPlayer,
 } from './game';
+import { computeSmartHint } from './hints';
+import type { SmartHint } from './hints';
 import { renderMascotSvg } from './mascots';
 import {
   isPlatformAudioEnabled,
@@ -28,7 +33,18 @@ import {
   subscribePause,
   subscribeResume,
 } from './playables';
-import type { Board, Difficulty, GameMove, MatchStatus, Player, SaveData, WinResult } from './types';
+import type {
+  Board,
+  Difficulty,
+  GameMove,
+  MatchFormat,
+  MatchStatus,
+  Player,
+  SaveData,
+  TournamentBestOf,
+  TournamentState,
+  WinResult,
+} from './types';
 import { DEFAULT_NAMES, DEFAULT_SAVE_DATA, DEFAULT_STATS, MAX_NAME_LENGTH } from './types';
 
 // ==================== INLINE SVG ICONS & MARKS ====================
@@ -69,6 +85,20 @@ const ICON_RESTART = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
   <path d="M3 3v5h5"/>
 </svg>`;
 
+const ICON_BULB = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  <path d="M9 18h6"/>
+  <path d="M10 21h4"/>
+  <path d="M12 3a6 6 0 0 0-3.8 10.6c.7.6 1.3 1.5 1.5 2.4h4.6c.2-.9.8-1.8 1.5-2.4A6 6 0 0 0 12 3z"/>
+</svg>`;
+
+const ICON_TROPHY = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  <path d="M8 21h8"/>
+  <path d="M12 17v4"/>
+  <path d="M7 4h10v5a5 5 0 0 1-10 0V4z"/>
+  <path d="M7 6H4v2a3 3 0 0 0 3 3"/>
+  <path d="M17 6h3v2a3 3 0 0 1-3 3"/>
+</svg>`;
+
 const ICON_CPU = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
   <rect x="4" y="6" width="16" height="12" rx="3"/>
   <path d="M12 2v4"/>
@@ -82,6 +112,50 @@ const ICON_PVP = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" st
   <circle cx="16.8" cy="9.5" r="2.5"/>
   <path d="M16.5 14.5c2.4.2 4.5 1.8 4.5 4.2"/>
 </svg>`;
+
+function achievementIconSvg(icon: AchievementDef['icon']): string {
+  switch (icon) {
+    case 'trophy':
+      return ICON_TROPHY;
+    case 'flame':
+      return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M12 2c1 4-1 5 2 8 2 2 4 4 4 7a6 6 0 0 1-12 0c0-3 2-5 3-7 0 2 1 3 2 3-1-4 0-8 1-11z"/>
+      </svg>`;
+    case 'crown':
+      return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3 17l2-10 4.5 4L12 5l2.5 6L19 7l2 10H3z"/>
+        <path d="M4 20h16"/>
+      </svg>`;
+    case 'comeback':
+      return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M4 12a8 8 0 0 1 13.7-5.6L20 9"/>
+        <path d="M20 4v5h-5"/>
+        <path d="M12 8v8M9 11l3-3 3 3"/>
+      </svg>`;
+    case 'streak5':
+      return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <polygon points="12 2 15.1 8.3 22 9.3 17 14.1 18.2 21 12 17.7 5.8 21 7 14.1 2 9.3 8.9 8.3 12 2"/>
+      </svg>`;
+    case 'shield':
+      return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M12 3l7 3v6c0 4.5-3 7.8-7 9-4-1.2-7-4.5-7-9V6l7-3z"/>
+        <path d="M9 12l2 2 4-4"/>
+      </svg>`;
+    case 'shift':
+      return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M17 3l4 4-4 4"/>
+        <path d="M3 11V9a2 2 0 0 1 2-2h16"/>
+        <path d="M7 21l-4-4 4-4"/>
+        <path d="M21 13v2a2 2 0 0 1-2 2H3"/>
+      </svg>`;
+    case 'medal':
+      return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="12" cy="14" r="6"/>
+        <path d="M8.5 3L11 8.5M15.5 3L13 8.5"/>
+        <path d="M12 11v6M9.5 14h5"/>
+      </svg>`;
+  }
+}
 
 const REPETITION_LIMIT = 3;
 
@@ -104,6 +178,20 @@ interface PendingMoveAnim {
   to: number;
 }
 
+function createInactiveTournament(): TournamentState {
+  return {
+    active: false,
+    bestOf: 3,
+    targetWins: 2,
+    round: 1,
+    starter: 'X',
+    scores: { X: 0, O: 0 },
+    draws: 0,
+    history: [],
+    champion: null,
+  };
+}
+
 interface AppState {
   save: SaveData;
   screen: MatchStatus;
@@ -120,14 +208,25 @@ interface AppState {
   moveCount: number;
   aiThinking: boolean;
   showRules: boolean;
+  showAchievements: boolean;
   paused: boolean;
   invalidCell: number | null;
+  activeHint: SmartHint | null;
+  facedThreat: { X: boolean; O: boolean };
+  blocksMade: { X: number; O: number };
+  tournament: TournamentState;
+  toastAchievement: AchievementDef | null;
 }
 
 const sound = new SoundEngine();
 
 const state: AppState = {
-  save: { ...DEFAULT_SAVE_DATA, names: { ...DEFAULT_NAMES }, stats: { ...DEFAULT_STATS } },
+  save: {
+    ...DEFAULT_SAVE_DATA,
+    names: { ...DEFAULT_NAMES },
+    stats: { ...DEFAULT_STATS },
+    unlockedAchievements: [],
+  },
   screen: 'menu',
   board: createEmptyBoard(),
   turn: 'X',
@@ -142,8 +241,14 @@ const state: AppState = {
   moveCount: 0,
   aiThinking: false,
   showRules: false,
+  showAchievements: false,
   paused: false,
   invalidCell: null,
+  activeHint: null,
+  facedThreat: { X: false, O: false },
+  blocksMade: { X: 0, O: 0 },
+  tournament: createInactiveTournament(),
+  toastAchievement: null,
 };
 
 let dragState: DragState | null = null;
@@ -154,6 +259,8 @@ let aiScheduledAt = 0;
 let invalidTimerId: number | null = null;
 let gamesCompletedSinceAd = 0;
 let saveDebounceId: number | null = null;
+let toastQueue: AchievementDef[] = [];
+let toastTimerId: number | null = null;
 
 const appEl = document.getElementById('app')!;
 const confettiCanvas = document.createElement('canvas');
@@ -273,14 +380,96 @@ function persistSaveDebounced(): void {
   }, 220);
 }
 
+// ==================== ACHIEVEMENT TOASTS ====================
+
+function queueAchievements(defs: AchievementDef[]): void {
+  if (defs.length === 0) return;
+  const unlockedSet = new Set(state.save.unlockedAchievements);
+  for (const def of defs) {
+    if (!unlockedSet.has(def.id)) {
+      unlockedSet.add(def.id);
+      toastQueue.push(def);
+    }
+  }
+  state.save.unlockedAchievements = Array.from(unlockedSet);
+  persistSave();
+  if (!state.toastAchievement) {
+    showNextToast();
+  }
+}
+
+function showNextToast(): void {
+  if (toastTimerId !== null) {
+    window.clearTimeout(toastTimerId);
+    toastTimerId = null;
+  }
+  const next = toastQueue.shift() ?? null;
+  state.toastAchievement = next;
+  renderToastOnly();
+  if (!next) return;
+
+  sound.playAchievement();
+  toastTimerId = window.setTimeout(() => {
+    toastTimerId = null;
+    showNextToast();
+  }, 3400);
+}
+
+function renderToastHtml(): string {
+  const ach = state.toastAchievement;
+  if (!ach) return '';
+  return `
+    <div class="achievement-toast" role="status" aria-live="polite">
+      <span class="toast-icon">${achievementIconSvg(ach.icon)}</span>
+      <div class="toast-copy">
+        <span class="toast-kicker">Achievement Unlocked!</span>
+        <span class="toast-title">${escapeHtml(ach.title)}</span>
+      </div>
+    </div>
+  `;
+}
+
+function renderToastOnly(): void {
+  const existing = document.querySelector('.achievement-toast');
+  if (existing) existing.remove();
+  if (!state.toastAchievement) return;
+  const wrapper = document.createElement('div');
+  wrapper.innerHTML = renderToastHtml().trim();
+  if (wrapper.firstElementChild) {
+    appEl.appendChild(wrapper.firstElementChild);
+  }
+}
+
+// ==================== SMART HINTS ====================
+
+function toggleSmartHint(): void {
+  if (!isHumanTurn()) return;
+  sound.unlock();
+
+  if (state.activeHint) {
+    state.activeHint = null;
+    sound.playClick();
+    render();
+    return;
+  }
+
+  const opp = otherPlayer(state.turn);
+  const hint = computeSmartHint(state.board, state.turn, rawPlayerName(opp), state.positionCounts);
+  if (!hint) return;
+
+  state.activeHint = hint;
+  sound.playHint();
+  render();
+}
+
 // ==================== 3D TABLETOP MOUSE TILT ====================
 
 function updateBoardTilt(clientX: number, clientY: number): void {
   const plane = document.querySelector<HTMLElement>('.board-3d-plane');
   if (!plane || state.screen !== 'playing' || dragState?.active) return;
 
-  const nx = (clientX / Math.max(1, window.innerWidth) - 0.5) * 2; // -1..1
-  const ny = (clientY / Math.max(1, window.innerHeight) - 0.5) * 2; // -1..1
+  const nx = (clientX / Math.max(1, window.innerWidth) - 0.5) * 2;
+  const ny = (clientY / Math.max(1, window.innerHeight) - 0.5) * 2;
   const tiltY = Math.max(-5.5, Math.min(5.5, nx * 5.2));
   const tiltX = Math.max(6.5, Math.min(15.5, 11 - ny * 4.2));
   plane.style.setProperty('--tilt-x', `${tiltX.toFixed(2)}deg`);
@@ -294,15 +483,29 @@ function resetBoardTilt(): void {
   plane.style.setProperty('--tilt-y', '0deg');
 }
 
-// ==================== MATCH FLOW ====================
+// ==================== MATCH & TOURNAMENT FLOW ====================
 
-function resetMatchState(resetSessionScores = false): void {
+function startTournamentState(bestOf: TournamentBestOf): void {
+  state.tournament = {
+    active: true,
+    bestOf,
+    targetWins: bestOf === 5 ? 3 : 2,
+    round: 1,
+    starter: 'X',
+    scores: { X: 0, O: 0 },
+    draws: 0,
+    history: [],
+    champion: null,
+  };
+}
+
+function resetMatchState(starter: Player = 'X', resetSessionScores = false): void {
   cancelAITimer();
   cleanupDrag();
   confetti.clear();
 
   state.board = createEmptyBoard();
-  state.turn = 'X';
+  state.turn = starter;
   state.selectedIndex = null;
   state.lastFromIndex = null;
   state.lastPlacedIndex = null;
@@ -312,6 +515,9 @@ function resetMatchState(resetSessionScores = false): void {
   state.moveCount = 0;
   state.aiThinking = false;
   state.invalidCell = null;
+  state.activeHint = null;
+  state.facedThreat = { X: false, O: false };
+  state.blocksMade = { X: 0, O: 0 };
   state.positionCounts = new Map([[getPositionKey(state.board, state.turn), 1]]);
   if (resetSessionScores) {
     state.sessionScores = { X: 0, O: 0 };
@@ -319,25 +525,55 @@ function resetMatchState(resetSessionScores = false): void {
   state.screen = 'playing';
 }
 
-function startNewGame(resetSessionScores = true): void {
+function startNewGame(): void {
   sound.unlock();
   sound.playClick();
   persistSave();
-  resetMatchState(resetSessionScores);
+
+  if (state.save.matchFormat === 'tournament') {
+    startTournamentState(state.save.tournamentBestOf);
+    resetMatchState(state.tournament.starter, true);
+  } else {
+    state.tournament = createInactiveTournament();
+    resetMatchState('X', true);
+  }
+
   render();
   if (state.save.mode === 'cpu' && state.turn !== state.save.humanMark) {
     scheduleAIMove();
   }
 }
 
-async function handleRematch(): Promise<void> {
+async function handleNextRoundOrRematch(): Promise<void> {
   sound.unlock();
   sound.playClick();
+
+  if (state.tournament.active) {
+    if (state.tournament.champion !== null) {
+      if (gamesCompletedSinceAd >= 2) {
+        gamesCompletedSinceAd = 0;
+        await requestInterstitialIfAvailable();
+      }
+      startTournamentState(state.save.tournamentBestOf);
+      resetMatchState(state.tournament.starter, true);
+    } else {
+      // Next round in tournament: alternate who goes first for fairness
+      state.tournament.round += 1;
+      state.tournament.starter = otherPlayer(state.tournament.starter);
+      resetMatchState(state.tournament.starter, false);
+    }
+    render();
+    if (state.save.mode === 'cpu' && state.turn !== state.save.humanMark) {
+      scheduleAIMove();
+    }
+    return;
+  }
+
   if (gamesCompletedSinceAd >= 2) {
     gamesCompletedSinceAd = 0;
     await requestInterstitialIfAvailable();
   }
-  resetMatchState(false);
+  resetMatchState('X', false);
   render();
   if (state.save.mode === 'cpu' && state.turn !== state.save.humanMark) {
     scheduleAIMove();
@@ -359,13 +595,19 @@ async function goToMenu(): Promise<void> {
   state.screen = 'menu';
   state.aiThinking = false;
   state.selectedIndex = null;
+  state.activeHint = null;
   render();
 }
 
 function commitMove(move: GameMove): void {
   if (!isLegalMove(state.board, move)) return;
 
-  // Snapshot old cell rect before mutating DOM for smooth FLIP glide on piece relocation
+  const opp = otherPlayer(move.player);
+  const oppThreatsBefore = findImmediateWinningMoves(state.board, opp);
+  if (oppThreatsBefore.length > 0) {
+    state.facedThreat[move.player] = true;
+  }
+
   let fromRect: DOMRect | null = null;
   if (move.from !== null) {
     const fromCell = document.querySelector<HTMLElement>(`.cell[data-index="${move.from}"] .piece`);
@@ -374,6 +616,7 @@ function commitMove(move: GameMove): void {
 
   state.board = applyMove(state.board, move);
   state.selectedIndex = null;
+  state.activeHint = null;
   state.lastFromIndex = move.from;
   state.lastPlacedIndex = move.to;
   state.pendingAnim = { from: move.from, to: move.to };
@@ -387,14 +630,27 @@ function commitMove(move: GameMove): void {
 
   const winner = checkWinner(state.board);
   if (winner) {
-    handleWin(winner);
+    handleWin(winner, move.from !== null);
     render();
     runMoveGlide(move.to, fromRect);
-    triggerWinCelebration(winner);
+    triggerWinCelebration(winner, state.tournament.active && state.tournament.champion !== null);
     return;
   }
 
-  const nextTurn = otherPlayer(move.player);
+  // Track successful defensive block (stopped an immediate winning threat)
+  if (oppThreatsBefore.length > 0) {
+    const oppThreatsAfter = findImmediateWinningMoves(state.board, opp);
+    if (oppThreatsAfter.length === 0) {
+      state.blocksMade[move.player] += 1;
+    }
+  }
+
+  const nextTurn = opp;
+  // Flag if the next player starts their turn under an immediate threat
+  if (findImmediateWinningMoves(state.board, move.player).length > 0) {
+    state.facedThreat[nextTurn] = true;
+  }
+
   const posKey = getPositionKey(state.board, nextTurn);
   const occurrences = (state.positionCounts.get(posKey) ?? 0) + 1;
   state.positionCounts.set(posKey, occurrences);
@@ -438,16 +694,34 @@ function runMoveGlide(toIndex: number, fromRect: DOMRect | null): void {
   );
 }
 
-function handleWin(result: WinResult): void {
+function handleWin(result: WinResult, wonByShift: boolean): void {
   cancelAITimer();
   state.screen = 'win';
   state.winResult = result;
   state.sessionScores[result.winner] += 1;
   gamesCompletedSinceAd += 1;
 
+  const loser = otherPlayer(result.winner);
+  let wasTrailingInTournament = false;
+  let clinchedTournament = false;
+
+  if (state.tournament.active) {
+    wasTrailingInTournament =
+      state.tournament.scores[result.winner] < state.tournament.scores[loser];
+    state.tournament.scores[result.winner] += 1;
+    state.tournament.history.push({ round: state.tournament.round, winner: result.winner });
+    if (state.tournament.scores[result.winner] >= state.tournament.targetWins) {
+      state.tournament.champion = result.winner;
+      clinchedTournament = true;
+    }
+  }
+
   const stats = state.save.stats;
+  const isHumanWinner =
+    state.save.mode === 'pvp' || result.winner === state.save.humanMark;
+
   if (state.save.mode === 'cpu') {
-    if (result.winner === state.save.humanMark) {
+    if (isHumanWinner) {
       if (state.save.difficulty === 'easy') {
         stats.cpuEasyWins += 1;
         stats.totalScore += 10;
@@ -458,9 +732,14 @@ function handleWin(result: WinResult): void {
         stats.cpuHardWins += 1;
         stats.totalScore += 50;
       }
+      if (clinchedTournament) {
+        stats.tournamentsWon += 1;
+        stats.totalScore += state.tournament.bestOf === 5 ? 60 : 35;
+      }
       stats.currentStreak += 1;
       stats.bestStreak = Math.max(stats.bestStreak, stats.currentStreak);
-      sound.playWin();
+      if (clinchedTournament) sound.playTournamentWin();
+      else sound.playWin();
       void sendPlayerScore(stats.totalScore);
     } else {
       stats.cpuLosses += 1;
@@ -470,10 +749,35 @@ function handleWin(result: WinResult): void {
   } else {
     if (result.winner === 'X') stats.pvpXWins += 1;
     else stats.pvpOWins += 1;
-    sound.playWin();
+    if (clinchedTournament) {
+      stats.tournamentsWon += 1;
+      sound.playTournamentWin();
+    } else {
+      sound.playWin();
+    }
   }
 
+  const unlockedSet = new Set(state.save.unlockedAchievements);
+  const newAchievements = evaluateNewAchievements(
+    {
+      mode: state.save.mode,
+      difficulty: state.save.difficulty,
+      humanWon: isHumanWinner,
+      isDraw: false,
+      cpuStreak: stats.currentStreak,
+      facedThreat: state.facedThreat[result.winner],
+      blocksMade: state.save.mode === 'cpu' ? state.blocksMade[state.save.humanMark] : state.blocksMade[result.winner],
+      wonByShift: isHumanWinner && wonByShift,
+      wasTrailingInTournament,
+      wonTournament: clinchedTournament && isHumanWinner,
+    },
+    unlockedSet,
+  );
+
   persistSave();
+  if (newAchievements.length > 0) {
+    window.setTimeout(() => queueAchievements(newAchievements), 320);
+  }
 }
 
 function handleDraw(): void {
@@ -482,16 +786,46 @@ function handleDraw(): void {
   state.drawReason = 'repetition';
   gamesCompletedSinceAd += 1;
 
+  if (state.tournament.active) {
+    state.tournament.draws += 1;
+    state.tournament.history.push({ round: state.tournament.round, winner: 'draw' });
+  }
+
   if (state.save.mode === 'cpu') {
     state.save.stats.cpuDraws += 1;
   } else {
     state.save.stats.pvpDraws += 1;
   }
+
+  const unlockedSet = new Set(state.save.unlockedAchievements);
+  const bestBlockCount =
+    state.save.mode === 'cpu'
+      ? state.blocksMade[state.save.humanMark]
+      : Math.max(state.blocksMade.X, state.blocksMade.O);
+  const newAchievements = evaluateNewAchievements(
+    {
+      mode: state.save.mode,
+      difficulty: state.save.difficulty,
+      humanWon: false,
+      isDraw: true,
+      cpuStreak: state.save.stats.currentStreak,
+      facedThreat: false,
+      blocksMade: bestBlockCount,
+      wonByShift: false,
+      wasTrailingInTournament: false,
+      wonTournament: false,
+    },
+    unlockedSet,
+  );
+
   sound.playDraw();
   persistSave();
+  if (newAchievements.length > 0) {
+    window.setTimeout(() => queueAchievements(newAchievements), 280);
+  }
 }
 
-function triggerWinCelebration(result: WinResult): void {
+function triggerWinCelebration(result: WinResult, isChampion: boolean): void {
   const middleIdx = result.line[1];
   const cellEl = document.querySelector<HTMLElement>(`.cell[data-index="${middleIdx}"]`);
   const rect = cellEl?.getBoundingClientRect();
@@ -499,12 +833,21 @@ function triggerWinCelebration(result: WinResult): void {
   const y = rect ? rect.top + rect.height / 2 : window.innerHeight / 2;
   const color = result.winner === 'X' ? '#d95a38' : '#1c7f77';
   confetti.burst(x, y, color);
-  // Second lively burst slightly delayed for extra dance energy
+
   window.setTimeout(() => {
     if (state.screen === 'win' && !state.paused) {
       confetti.burst(x, y - 30, '#e6a82b');
     }
-  }, 280);
+  }, 260);
+
+  if (isChampion) {
+    window.setTimeout(() => {
+      if (state.screen === 'win' && !state.paused) {
+        confetti.burst(window.innerWidth * 0.28, window.innerHeight * 0.35, color);
+        confetti.burst(window.innerWidth * 0.72, window.innerHeight * 0.35, '#e6a82b');
+      }
+    }, 620);
+  }
 }
 
 function pulseInvalid(cellIndex: number): void {
@@ -542,7 +885,6 @@ function handleCellClick(index: number): void {
     return;
   }
 
-  // Move phase (3 pieces already on board)
   if (cellValue === state.turn) {
     if (state.selectedIndex === index) {
       state.selectedIndex = null;
@@ -672,8 +1014,14 @@ function handleGlobalPointerUp(e: PointerEvent): void {
 
 function handleGlobalKeyDown(e: KeyboardEvent): void {
   if (e.key === 'Escape') {
-    if (state.showRules) {
+    if (state.showAchievements) {
+      state.showAchievements = false;
+      render();
+    } else if (state.showRules) {
       state.showRules = false;
+      render();
+    } else if (state.activeHint) {
+      state.activeHint = null;
       render();
     } else if (state.selectedIndex !== null) {
       state.selectedIndex = null;
@@ -688,15 +1036,23 @@ function handleGlobalKeyDown(e: KeyboardEvent): void {
 function getStatusBanner(): { text: string; className: string; dots?: boolean } {
   if (state.screen === 'win' && state.winResult) {
     const winner = state.winResult.winner;
+    if (state.tournament.active && state.tournament.champion) {
+      return {
+        text: `${playerLabel(winner)} wins the Tournament!`,
+        className: 'status-banner is-champion',
+      };
+    }
     return {
-      text: `${playerLabel(winner)} wins!`,
+      text: `${playerLabel(winner)} wins${state.tournament.active ? ` Round ${state.tournament.round}` : ''}!`,
       className: 'status-banner is-win',
     };
   }
 
   if (state.screen === 'draw') {
     return {
-      text: 'Draw — same position repeated 3 times',
+      text: state.tournament.active
+        ? `Round ${state.tournament.round} draw — repeated position`
+        : 'Draw — same position repeated 3 times',
       className: 'status-banner is-draw',
     };
   }
@@ -732,12 +1088,67 @@ function getStatusBanner(): { text: string; className: string; dots?: boolean } 
   };
 }
 
+function renderHintBanner(): string {
+  const hint = state.activeHint;
+  if (!hint || state.screen !== 'playing') return '';
+  return `
+    <div class="hint-banner is-${hint.kind}" role="status" aria-live="polite">
+      <span class="hint-pill-icon">${ICON_BULB}</span>
+      <div class="hint-copy">
+        <span class="hint-title">${escapeHtml(hint.title)}</span>
+        <span class="hint-reason">${escapeHtml(hint.reason)}</span>
+      </div>
+      <button id="btn-dismiss-hint" class="hint-close" type="button" aria-label="Dismiss hint">&times;</button>
+    </div>
+  `;
+}
+
+function renderTournamentBar(): string {
+  const t = state.tournament;
+  if (!t.active) return '';
+
+  const pipsFor = (p: Player) => {
+    let html = '';
+    for (let i = 0; i < t.targetWins; i++) {
+      html += `<span class="t-pip ${i < t.scores[p] ? `is-won is-${p.toLowerCase()}` : ''}"></span>`;
+    }
+    return html;
+  };
+
+  const matchPoint =
+    !t.champion &&
+    (t.scores.X === t.targetWins - 1 || t.scores.O === t.targetWins - 1);
+
+  const badgeText = t.champion
+    ? 'CHAMPION CROWNED'
+    : matchPoint
+      ? `MATCH POINT · R${t.round}`
+      : `ROUND ${t.round} · BO${t.bestOf}`;
+
+  return `
+    <div class="tournament-bar ${t.champion ? 'is-final' : matchPoint ? 'is-match-point' : ''}" aria-label="Tournament scoreboard">
+      <div class="t-side is-x">
+        <span class="t-pips">${pipsFor('X')}</span>
+        <span class="t-score">${t.scores.X}</span>
+      </div>
+      <span class="t-center">${badgeText}</span>
+      <div class="t-side is-o">
+        <span class="t-score">${t.scores.O}</span>
+        <span class="t-pips">${pipsFor('O')}</span>
+      </div>
+    </div>
+  `;
+}
+
 function renderPlayerCard(player: Player): string {
   const isTurn = state.screen === 'playing' && state.turn === player;
   const isWinner = state.screen === 'win' && state.winResult?.winner === player;
   const remaining = getRemainingPieces(state.board, player);
   const inShift = remaining === 0;
   const lower = player.toLowerCase();
+  const displayScore = state.tournament.active
+    ? state.tournament.scores[player]
+    : state.sessionScores[player];
 
   let pipsHtml = '';
   for (let i = 0; i < MAX_PIECES_PER_PLAYER; i++) {
@@ -760,7 +1171,7 @@ function renderPlayerCard(player: Player): string {
           <span class="pips-label ${inShift ? 'is-shift' : ''}">${pipsText}</span>
         </div>
       </div>
-      <div class="player-score">${state.sessionScores[player]}</div>
+      <div class="player-score">${displayScore}</div>
     </div>
   `;
 }
@@ -771,10 +1182,6 @@ function renderWinLineSvg(): string {
   return `<svg class="win-line-svg" aria-hidden="true"><line id="win-line-el" class="win-line-path ${cls}" x1="0" y1="0" x2="0" y2="0" /></svg>`;
 }
 
-/**
- * Computes strike-line coordinates from untransformed layout offsets inside `.board-tray`
- * so the line stays mathematically locked to the exact cell centers under any 3D tilt angle.
- */
 function alignWinLineSvg(): void {
   if (state.screen !== 'win' || !state.winResult) return;
   const svg = document.querySelector<SVGSVGElement>('.win-line-svg');
@@ -811,17 +1218,44 @@ function alignWinLineSvg(): void {
 }
 
 function renderResultStage(): string {
+  const isTournament = state.tournament.active;
+  const isChampion = isTournament && state.tournament.champion !== null;
+
+  const primaryLabel = isChampion
+    ? 'New Tournament'
+    : isTournament
+      ? `Next Round (${state.tournament.round + 1})`
+      : 'Play Again';
+
+  const historyDots = isTournament
+    ? `
+      <div class="t-history-row" aria-label="Round history">
+        ${state.tournament.history
+          .map(
+            (r) =>
+              `<span class="t-hist-dot is-${r.winner === 'draw' ? 'draw' : r.winner.toLowerCase()}" title="Round ${r.round}: ${r.winner === 'draw' ? 'Draw' : rawPlayerName(r.winner)}">R${r.round}</span>`,
+          )
+          .join('')}
+      </div>
+    `
+    : '';
+
   if (state.screen === 'win' && state.winResult) {
     const winner = state.winResult.winner;
     const loser = otherPlayer(winner);
     return `
-      <div class="result-stage">
+      <div class="result-stage ${isChampion ? 'is-champion-stage' : ''}">
+        ${
+          isChampion
+            ? `<div class="champion-banner">${ICON_TROPHY} <span>${playerLabel(winner)} · BO${state.tournament.bestOf} Champion (${state.tournament.scores[winner]}–${state.tournament.scores[loser]})</span></div>`
+            : ''
+        }
         <div class="mascots-strip" aria-label="Match reactions">
           <div class="mascot-card is-dance">
             ${renderMascotSvg(winner, 'dance')}
             <div class="mascot-meta">
               <span class="mascot-name">${playerLabel(winner)}</span>
-              <span class="mascot-tag">Dancing!</span>
+              <span class="mascot-tag">${isChampion ? 'Champion!' : 'Dancing!'}</span>
             </div>
           </div>
           <div class="mascot-card is-cry">
@@ -832,9 +1266,10 @@ function renderResultStage(): string {
             </div>
           </div>
         </div>
+        ${historyDots}
         <div class="result-actions">
           <button id="btn-menu-end" class="btn" type="button">Menu</button>
-          <button id="btn-rematch" class="btn is-primary" type="button">${ICON_RESTART} Play Again</button>
+          <button id="btn-rematch" class="btn is-primary" type="button">${ICON_RESTART} ${primaryLabel}</button>
         </div>
       </div>
     `;
@@ -858,19 +1293,29 @@ function renderResultStage(): string {
           </div>
         </div>
       </div>
+      ${historyDots}
       <div class="result-actions">
         <button id="btn-menu-end" class="btn" type="button">Menu</button>
-        <button id="btn-rematch" class="btn is-primary" type="button">${ICON_RESTART} Play Again</button>
+        <button id="btn-rematch" class="btn is-primary" type="button">${ICON_RESTART} ${primaryLabel}</button>
       </div>
     </div>
   `;
 }
 
 function renderMenu(): string {
-  const { mode, difficulty, humanMark, names, stats } = state.save;
+  const {
+    mode,
+    matchFormat,
+    tournamentBestOf,
+    difficulty,
+    humanMark,
+    names,
+    stats,
+    unlockedAchievements,
+  } = state.save;
   const cpuTotalWins = stats.cpuEasyWins + stats.cpuMediumWins + stats.cpuHardWins;
   const hasStats =
-    cpuTotalWins + stats.cpuLosses + stats.cpuDraws + stats.pvpXWins + stats.pvpOWins > 0;
+    cpuTotalWins + stats.cpuLosses + stats.cpuDraws + stats.pvpXWins + stats.pvpOWins + stats.tournamentsWon > 0;
 
   const namesHtml =
     mode === 'cpu'
@@ -940,6 +1385,10 @@ function renderMenu(): string {
   return `
     <div class="menu-screen">
       <div class="menu-header-bar">
+        <button id="btn-achievements" class="icon-btn icon-btn-pill" type="button" aria-label="Achievements (${unlockedAchievements.length} of ${ACHIEVEMENTS.length})" title="Achievements">
+          ${ICON_TROPHY}
+          <span class="badge-count">${unlockedAchievements.length}/${ACHIEVEMENTS.length}</span>
+        </button>
         <button id="btn-rules" class="icon-btn" type="button" aria-label="How to play" title="How to play">
           ${ICON_HELP}
         </button>
@@ -981,29 +1430,49 @@ function renderMenu(): string {
           </div>
         </div>
 
+        <div>
+          <div class="section-label">Match Format</div>
+          <div class="segmented two-col" role="group" aria-label="Match format">
+            <button class="seg-btn ${matchFormat === 'quick' ? 'is-active' : ''}" data-format="quick" type="button">Quick Match</button>
+            <button class="seg-btn ${matchFormat === 'tournament' ? 'is-active' : ''}" data-format="tournament" type="button">Tournament</button>
+          </div>
+          ${
+            matchFormat === 'tournament'
+              ? `
+            <div class="segmented two-col sub-seg" role="group" aria-label="Tournament length">
+              <button class="seg-btn ${tournamentBestOf === 3 ? 'is-active' : ''}" data-bestof="3" type="button">Best of 3 (First to 2)</button>
+              <button class="seg-btn ${tournamentBestOf === 5 ? 'is-active' : ''}" data-bestof="5" type="button">Best of 5 (First to 3)</button>
+            </div>
+          `
+              : ''
+          }
+        </div>
+
         ${namesHtml}
 
         ${
           mode === 'cpu'
             ? `
           <div class="cpu-options">
-            <div>
-              <div class="section-label">Difficulty</div>
-              <div class="segmented" role="group" aria-label="AI Difficulty">
-                <button class="seg-btn ${difficulty === 'easy' ? 'is-active' : ''}" data-diff="easy" type="button">Easy</button>
-                <button class="seg-btn ${difficulty === 'medium' ? 'is-active' : ''}" data-diff="medium" type="button">Medium</button>
-                <button class="seg-btn ${difficulty === 'hard' ? 'is-active' : ''}" data-diff="hard" type="button">Hard</button>
+            <div class="cpu-options-row">
+              <div>
+                <div class="section-label">Difficulty</div>
+                <div class="segmented" role="group" aria-label="AI Difficulty">
+                  <button class="seg-btn ${difficulty === 'easy' ? 'is-active' : ''}" data-diff="easy" type="button">Easy</button>
+                  <button class="seg-btn ${difficulty === 'medium' ? 'is-active' : ''}" data-diff="medium" type="button">Medium</button>
+                  <button class="seg-btn ${difficulty === 'hard' ? 'is-active' : ''}" data-diff="hard" type="button">Hard</button>
+                </div>
               </div>
-            </div>
-            <div>
-              <div class="section-label">Play As</div>
-              <div class="segmented two-col" role="group" aria-label="Choose your mark">
-                <button class="seg-btn ${humanMark === 'X' ? 'is-active' : ''}" data-mark="X" type="button">
-                  <span class="seg-dot is-x"></span> X (First)
-                </button>
-                <button class="seg-btn ${humanMark === 'O' ? 'is-active' : ''}" data-mark="O" type="button">
-                  <span class="seg-dot is-o"></span> O (Second)
-                </button>
+              <div>
+                <div class="section-label">Play As</div>
+                <div class="segmented two-col" role="group" aria-label="Choose your mark">
+                  <button class="seg-btn ${humanMark === 'X' ? 'is-active' : ''}" data-mark="X" type="button">
+                    <span class="seg-dot is-x"></span> X
+                  </button>
+                  <button class="seg-btn ${humanMark === 'O' ? 'is-active' : ''}" data-mark="O" type="button">
+                    <span class="seg-dot is-o"></span> O
+                  </button>
+                </div>
               </div>
             </div>
           </div>
@@ -1011,7 +1480,7 @@ function renderMenu(): string {
             : ''
         }
 
-        <button id="btn-play" class="play-btn" type="button">Start Game</button>
+        <button id="btn-play" class="play-btn" type="button">${matchFormat === 'tournament' ? `Start BO${tournamentBestOf} Tournament` : 'Start Game'}</button>
       </div>
 
       ${
@@ -1019,7 +1488,8 @@ function renderMenu(): string {
           ? `
         <div class="stats-strip" aria-label="Your stats">
           <span><strong>${cpuTotalWins}</strong>CPU Wins</span>
-          <span><strong>${stats.bestStreak}</strong>Best Streak</span>
+          <span><strong>${stats.bestStreak}</strong>Streak</span>
+          <span><strong>${stats.tournamentsWon}</strong>Titles</span>
           <span><strong>${stats.totalScore}</strong>Score</span>
         </div>
       `
@@ -1035,8 +1505,12 @@ function renderGame(): string {
   const status = getStatusBanner();
   const winSet = new Set(state.winResult?.line ?? []);
   const isResult = state.screen === 'win' || state.screen === 'draw';
-  const modeChip =
-    state.save.mode === 'cpu'
+  const hint = state.activeHint;
+  const threatSet = new Set(hint?.threatCells ?? []);
+
+  const modeChip = state.tournament.active
+    ? `${state.save.mode === 'cpu' ? 'CPU' : '2P'} · BO${state.tournament.bestOf}`
+    : state.save.mode === 'cpu'
       ? `CPU · ${state.save.difficulty}`
       : '2 Players';
 
@@ -1048,6 +1522,10 @@ function renderGame(): string {
     const isDraggingSource = dragState?.active && dragState.fromIndex === i;
     const isWinCell = winSet.has(i);
     const isLoseCell = state.screen === 'win' && val !== null && !isWinCell;
+
+    const isHintFrom = hint !== null && hint.move.from === i && state.screen === 'playing';
+    const isHintTo = hint !== null && hint.move.to === i && state.screen === 'playing';
+    const isThreat = threatSet.has(i) && state.screen === 'playing' && !isHintTo;
 
     if (val === null) {
       classes.push('is-empty');
@@ -1072,6 +1550,9 @@ function renderGame(): string {
       }
     }
 
+    if (isHintFrom) classes.push('is-hint-from');
+    if (isHintTo) classes.push('is-hint-to', `is-hint-${hint!.kind}`);
+    if (isThreat) classes.push('is-threat');
     if (state.invalidCell === i) classes.push('is-invalid');
 
     const isFreshPlace =
@@ -1079,10 +1560,18 @@ function renderGame(): string {
       state.pendingAnim.from === null &&
       state.pendingAnim.to === i;
 
+    const hintTagHtml = isHintTo
+      ? `<span class="cell-hint-tag is-${hint!.kind}">${hint!.kind === 'win' ? 'WIN' : hint!.kind === 'block' ? 'BLOCK' : 'BEST'}</span>`
+      : isHintFrom
+        ? `<span class="cell-hint-tag is-from">MOVE</span>`
+        : isThreat
+          ? `<span class="cell-hint-tag is-threat-tag">!</span>`
+          : '';
+
     const ariaLabel =
       val === null
-        ? `Square ${i + 1}, empty`
-        : `Square ${i + 1}, ${val}${isSelected ? ', selected' : ''}`;
+        ? `Square ${i + 1}, empty${isHintTo ? ', recommended move' : ''}${isThreat ? ', opponent threat' : ''}`
+        : `Square ${i + 1}, ${val}${isSelected ? ', selected' : ''}${isHintFrom ? ', suggested piece to move' : ''}`;
 
     const tearsHtml = isLoseCell
       ? `<span class="tile-tears" aria-hidden="true"><span class="tile-tear is-left"></span><span class="tile-tear is-right"></span></span>`
@@ -1097,6 +1586,7 @@ function renderGame(): string {
       >
         ${val === null && humanActive ? `<span class="cell-ghost is-${state.turn.toLowerCase()}">${markSvg(state.turn)}</span>` : ''}
         ${val !== null ? `<span class="piece is-${val.toLowerCase()} ${isFreshPlace ? 'anim-place' : ''}">${markSvg(val)}</span>` : ''}
+        ${hintTagHtml}
         ${tearsHtml}
       </button>
     `;
@@ -1106,19 +1596,30 @@ function renderGame(): string {
     ? renderResultStage()
     : `
       <div class="bottom-bar">
-        <button id="btn-restart" class="btn" type="button">${ICON_RESTART} Restart</button>
-        <span class="move-meta">Move ${state.moveCount}</span>
+        <button id="btn-restart" class="btn" type="button">${ICON_RESTART} ${state.tournament.active ? 'Restart Round' : 'Restart'}</button>
+        <span class="move-meta">${state.tournament.active ? `R${state.tournament.round} · ` : ''}Move ${state.moveCount}</span>
       </div>
     `;
 
+  const isChampion = state.tournament.active && state.tournament.champion !== null;
+  const gameScreenClasses = ['game-screen'];
+  if (isResult) gameScreenClasses.push('is-result');
+  if (isChampion) gameScreenClasses.push('is-champion');
+
   return `
-    <div class="game-screen">
+    <div class="${gameScreenClasses.join(' ')}">
       <header class="topbar">
         <button id="btn-home" class="brand-btn" type="button" aria-label="Back to menu">
           <span>Tic Tac Trio</span>
           <span class="brand-chip">${modeChip}</span>
         </button>
         <div class="topbar-actions">
+          <button id="btn-hint" class="icon-btn icon-btn-hint ${hint ? 'is-active' : ''}" type="button" ${humanActive ? '' : 'disabled'} aria-label="Smart hint" title="Smart hint">
+            ${ICON_BULB}
+          </button>
+          <button id="btn-achievements" class="icon-btn" type="button" aria-label="Achievements (${state.save.unlockedAchievements.length} of ${ACHIEVEMENTS.length})" title="Achievements">
+            ${ICON_TROPHY}
+          </button>
           <button id="btn-rules" class="icon-btn" type="button" aria-label="How to play" title="How to play">
             ${ICON_HELP}
           </button>
@@ -1132,17 +1633,28 @@ function renderGame(): string {
       </header>
 
       <main class="game-main">
-        <div class="players-row">
-          ${renderPlayerCard('X')}
-          ${renderPlayerCard('O')}
+        <div class="hud-stack">
+          ${renderTournamentBar()}
+          <div class="players-row">
+            ${renderPlayerCard('X')}
+            ${renderPlayerCard('O')}
+          </div>
         </div>
 
-        <div class="${status.className}" role="status" aria-live="polite">
-          <span>${status.text}</span>
-          ${status.dots ? '<span class="thinking-dots"><span></span><span></span><span></span></span>' : ''}
-        </div>
+        ${
+          hint && state.screen === 'playing'
+            ? renderHintBanner()
+            : isChampion
+              ? ''
+              : `
+          <div class="${status.className}" role="status" aria-live="polite">
+            <span>${status.text}</span>
+            ${status.dots ? '<span class="thinking-dots"><span></span><span></span><span></span></span>' : ''}
+          </div>
+        `
+        }
 
-        <div class="board-perspective">
+        <div class="board-perspective ${isResult ? 'is-result' : ''} ${isChampion ? 'is-champion' : ''}">
           <div class="board-3d-plane ${isResult ? 'is-result' : ''}">
             <div class="board-tray" role="grid" aria-label="Tic Tac Trio 3D board">
               ${cellsHtml}
@@ -1153,6 +1665,45 @@ function renderGame(): string {
 
         ${bottomAreaHtml}
       </main>
+    </div>
+  `;
+}
+
+function renderAchievementsModal(): string {
+  if (!state.showAchievements) return '';
+  const unlocked = new Set(state.save.unlockedAchievements);
+  const count = unlocked.size;
+  const total = ACHIEVEMENTS.length;
+  const pct = Math.round((count / total) * 100);
+
+  const cardsHtml = ACHIEVEMENTS.map((ach) => {
+    const isUnlocked = unlocked.has(ach.id);
+    return `
+      <li class="ach-item ${isUnlocked ? 'is-unlocked' : 'is-locked'}">
+        <span class="ach-icon">${achievementIconSvg(ach.icon)}</span>
+        <div class="ach-copy">
+          <span class="ach-title">${escapeHtml(ach.title)}</span>
+          <span class="ach-desc">${escapeHtml(ach.description)}</span>
+        </div>
+      </li>
+    `;
+  }).join('');
+
+  return `
+    <div id="ach-overlay" class="overlay" role="dialog" aria-modal="true" aria-labelledby="ach-title">
+      <div class="modal-card ach-modal-card">
+        <div class="ach-header">
+          <h2 id="ach-title" class="modal-title">Achievements</h2>
+          <span class="ach-counter">${count} / ${total}</span>
+        </div>
+        <div class="ach-progress" aria-label="${pct}% unlocked">
+          <div class="ach-progress-fill" style="width:${pct}%"></div>
+        </div>
+        <ul class="ach-list">
+          ${cardsHtml}
+        </ul>
+        <button id="btn-close-ach" class="btn is-primary" type="button">Close</button>
+      </div>
     </div>
   `;
 }
@@ -1174,7 +1725,7 @@ function renderRulesModal(): string {
           </li>
           <li class="rules-item">
             <span class="rules-num">3</span>
-            <span class="rules-text"><strong>Line up 3 in a row</strong> to make your buddy dance! Repeating the exact same board 3 times ends in a draw.</span>
+            <span class="rules-text"><strong>Smart hints &amp; tournaments.</strong> Tap the bulb icon for live tips, chase 8 achievements, or battle Best of 3 / Best of 5.</span>
           </li>
         </ul>
         <button id="btn-close-rules" class="btn is-primary" type="button">Got it</button>
@@ -1196,6 +1747,27 @@ function renderPauseOverlay(): string {
 }
 
 function bindEvents(): void {
+  document.getElementById('btn-achievements')?.addEventListener('click', () => {
+    sound.unlock();
+    sound.playClick();
+    state.showAchievements = true;
+    render();
+  });
+
+  document.getElementById('btn-close-ach')?.addEventListener('click', () => {
+    sound.unlock();
+    sound.playClick();
+    state.showAchievements = false;
+    render();
+  });
+
+  document.getElementById('ach-overlay')?.addEventListener('click', (e) => {
+    if (e.target === e.currentTarget) {
+      state.showAchievements = false;
+      render();
+    }
+  });
+
   document.getElementById('btn-rules')?.addEventListener('click', () => {
     sound.unlock();
     sound.playClick();
@@ -1244,6 +1816,26 @@ function bindEvents(): void {
       render();
     });
 
+    document.querySelectorAll<HTMLButtonElement>('[data-format]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        sound.unlock();
+        sound.playClick();
+        state.save.matchFormat = btn.dataset.format as MatchFormat;
+        persistSave();
+        render();
+      });
+    });
+
+    document.querySelectorAll<HTMLButtonElement>('[data-bestof]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        sound.unlock();
+        sound.playClick();
+        state.save.tournamentBestOf = Number(btn.dataset.bestof) === 5 ? 5 : 3;
+        persistSave();
+        render();
+      });
+    });
+
     const wireName = (id: string, key: keyof SaveData['names']) => {
       const el = document.getElementById(id) as HTMLInputElement | null;
       if (!el) return;
@@ -1254,7 +1846,7 @@ function bindEvents(): void {
       el.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') {
           el.blur();
-          startNewGame(true);
+          startNewGame();
         }
       });
     };
@@ -1287,10 +1879,18 @@ function bindEvents(): void {
     });
 
     document.getElementById('btn-play')?.addEventListener('click', () => {
-      startNewGame(true);
+      startNewGame();
     });
     return;
   }
+
+  document.getElementById('btn-hint')?.addEventListener('click', toggleSmartHint);
+  document.getElementById('btn-dismiss-hint')?.addEventListener('click', () => {
+    sound.unlock();
+    sound.playClick();
+    state.activeHint = null;
+    render();
+  });
 
   document.getElementById('btn-home')?.addEventListener('click', () => void goToMenu());
   document.getElementById('btn-home-icon')?.addEventListener('click', () => void goToMenu());
@@ -1299,14 +1899,15 @@ function bindEvents(): void {
   document.getElementById('btn-restart')?.addEventListener('click', () => {
     sound.unlock();
     sound.playClick();
-    resetMatchState(false);
+    const starter = state.tournament.active ? state.tournament.starter : 'X';
+    resetMatchState(starter, false);
     render();
     if (state.save.mode === 'cpu' && state.turn !== state.save.humanMark) {
       scheduleAIMove();
     }
   });
 
-  document.getElementById('btn-rematch')?.addEventListener('click', () => void handleRematch());
+  document.getElementById('btn-rematch')?.addEventListener('click', () => void handleNextRoundOrRematch());
 
   document.querySelectorAll<HTMLButtonElement>('.cell').forEach((cell) => {
     const index = Number(cell.dataset.index);
@@ -1321,8 +1922,10 @@ function render(): void {
     <div class="shell">
       ${screenHtml}
     </div>
+    ${renderAchievementsModal()}
     ${renderRulesModal()}
     ${renderPauseOverlay()}
+    ${renderToastHtml()}
   `;
   state.pendingAnim = null;
   alignWinLineSvg();
@@ -1332,7 +1935,6 @@ function render(): void {
 // ==================== BOOTSTRAP & PLAYABLES LIFECYCLE ====================
 
 async function init(): Promise<void> {
-  // Unlock Web Audio eagerly on the very first user gesture anywhere on screen
   window.addEventListener('pointerdown', () => sound.unlock(), { capture: true, passive: true });
   window.addEventListener('pointermove', handleGlobalPointerMove);
   window.addEventListener('pointerup', handleGlobalPointerUp);

@@ -1,3 +1,4 @@
+import { VALID_ACHIEVEMENT_IDS } from './achievements';
 import { DEFAULT_NAMES, DEFAULT_SAVE_DATA, DEFAULT_STATS, MAX_NAME_LENGTH } from './types';
 import type { SaveData } from './types';
 
@@ -111,6 +112,7 @@ function sanitizeSaveData(raw: unknown): SaveData {
       ...DEFAULT_SAVE_DATA,
       names: { ...DEFAULT_NAMES },
       stats: { ...DEFAULT_STATS },
+      unlockedAchievements: [],
     };
   }
   const obj = raw as Partial<SaveData>;
@@ -118,9 +120,19 @@ function sanitizeSaveData(raw: unknown): SaveData {
   const rawStats = (obj.stats ?? {}) as Partial<SaveData['stats']>;
   const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0);
 
+  const rawUnlocked = Array.isArray(obj.unlockedAchievements) ? obj.unlockedAchievements : [];
+  const unlockedSet = new Set<string>();
+  for (const id of rawUnlocked) {
+    if (typeof id === 'string' && VALID_ACHIEVEMENT_IDS.has(id)) {
+      unlockedSet.add(id);
+    }
+  }
+
   return {
-    version: 2,
+    version: 3,
     mode: obj.mode === 'pvp' ? 'pvp' : 'cpu',
+    matchFormat: obj.matchFormat === 'tournament' ? 'tournament' : 'quick',
+    tournamentBestOf: obj.tournamentBestOf === 5 ? 5 : 3,
     difficulty: obj.difficulty === 'easy' || obj.difficulty === 'hard' ? obj.difficulty : 'medium',
     humanMark: obj.humanMark === 'O' ? 'O' : 'X',
     soundEnabled: typeof obj.soundEnabled === 'boolean' ? obj.soundEnabled : true,
@@ -142,7 +154,9 @@ function sanitizeSaveData(raw: unknown): SaveData {
       currentStreak: num(rawStats.currentStreak),
       bestStreak: num(rawStats.bestStreak),
       totalScore: num(rawStats.totalScore),
+      tournamentsWon: num(rawStats.tournamentsWon),
     },
+    unlockedAchievements: Array.from(unlockedSet),
   };
 }
 

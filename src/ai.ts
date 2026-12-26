@@ -241,3 +241,74 @@ export function chooseAIMove(
 
   return bestMoves[0] ?? legalMoves[0];
 }
+
+export interface MoveAnalysis {
+  move: GameMove;
+  score: number;
+  forcedWinInPlies: number | null;
+  forcedLossInPlies: number | null;
+}
+
+/**
+ * Finds the strongest available move using the alpha-beta Negamax engine
+ * and reports whether a forced win or forced loss lies within the search horizon.
+ */
+export function findBestMoveAnalysis(
+  sourceBoard: Board,
+  player: Player,
+  positionCounts: Map<string, number>,
+): MoveAnalysis | null {
+  const board = cloneBoard(sourceBoard);
+  const legalMoves = getLegalMoves(board, player);
+  if (legalMoves.length === 0) return null;
+
+  const immediateWins = findImmediateWinningMoves(board, player);
+  if (immediateWins.length > 0) {
+    return {
+      move: immediateWins[0],
+      score: WIN_SCORE,
+      forcedWinInPlies: 1,
+      forcedLossInPlies: null,
+    };
+  }
+
+  const opp = otherPlayer(player);
+  const history = new Map(positionCounts);
+  const maxDepth = 6;
+  const candidates = orderMoves(board, legalMoves, player);
+
+  let bestScore = -Infinity;
+  let bestMove = candidates[0];
+  let bestHeur = -Infinity;
+
+  for (const move of candidates) {
+    applyMoveInPlace(board, move);
+    const nextKey = getPositionKey(board, opp);
+    const repeatCount = history.get(nextKey) ?? 0;
+
+    let score = -negamax(board, opp, 1, maxDepth, -Infinity, Infinity, history, true);
+    const heur = evaluateBoard(board, player);
+    undoMoveInPlace(board, move);
+
+    if (repeatCount >= 1 && Math.abs(score) < WIN_SCORE / 2) {
+      score -= 8 * repeatCount;
+    }
+
+    if (score > bestScore || (score === bestScore && heur > bestHeur)) {
+      bestScore = score;
+      bestHeur = heur;
+      bestMove = move;
+    }
+  }
+
+  let forcedWinInPlies: number | null = null;
+  let forcedLossInPlies: number | null = null;
+  if (bestScore > WIN_SCORE / 2) {
+    forcedWinInPlies = Math.max(1, WIN_SCORE - bestScore);
+  } else if (bestScore < -WIN_SCORE / 2) {
+    forcedLossInPlies = Math.max(1, WIN_SCORE + bestScore);
+  }
+
+  return { move: bestMove, score: bestScore, forcedWinInPlies, forcedLossInPlies };
+}
+
